@@ -1,0 +1,78 @@
+{
+  "manifest_version": 3,
+  "name": "Data Annotation Assistant",
+  "version": "1.4.3",
+  "description": "Gộp tra cứu Job theo Lô ID, kiểm tra tốc độ/gia tốc và điều kiện hợp lệ của video, cùng sổ tay quy tắc gán nhãn.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://10.154.0.145/*",
+    "https://10.154.0.145/*",
+    "http://10.154.0.221/*",
+    "https://10.154.0.221/*"
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Data Annotation Assistant (H)"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://10.154.0.145/*",
+        "https://10.154.0.145/*",
+        "http://10.154.0.221/*",
+        "https://10.154.0.221/*"
+      ],
+      "js": [
+        "core/interceptor.js"
+      ],
+      "all_frames": true,
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "http://10.154.0.145/*",
+        "https://10.154.0.145/*",
+        "http://10.154.0.221/*",
+        "https://10.154.0.221/*"
+      ],
+      "js": [
+        "core/shortcut.js",
+        "handbook/handbook-data.js",
+        "handbook/handbook.js",
+        "core/panel.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "http://10.154.0.145/*",
+        "https://10.154.0.145/*"
+      ],
+      "js": [
+        "jobs/content.js",
+        "jobs/claim.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://10.154.0.145/*",
+        "https://10.154.0.145/*",
+        "http://10.154.0.221/*",
+        "https://10.154.0.221/*"
+      ],
+      "js": [
+        "video/video-check.js",
+        "video/distance.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}
