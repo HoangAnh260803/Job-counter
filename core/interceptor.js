@@ -192,6 +192,7 @@
 
   // Ghi lại header xác thực từ request API của trang (token nằm trong header, không đọc được từ cookie)
   let lastApiHeaders = null;
+  let myBatchSession = null;
   let batchUserId;
   function rememberHeaders(reqInfo) {
     if (!reqInfo.headers || !String(reqInfo.url || '').includes('/api/')) return;
@@ -203,11 +204,21 @@
   }
 
   function recordApi(reqInfo, status, responseText) {
-    if (/\/api\/task\/batchListByUserId(?:\?|$)/.test(reqInfo.url) &&
-        location.pathname === '/anno-main/task/myBatch' && safeParse(responseText)?.code === 1) {
-      const id = safeParse(reqInfo.reqBody)?.userId;
-      if (Number.isSafeInteger(Number(id)) && Number(id) > 0) {
-        document.documentElement.dataset.daMyBatchUser = String(id);
+    if (location.pathname === '/anno-main/task/myBatch' &&
+        /\/api\/task\/batchListByUserId(?:\?|$)/.test(reqInfo.url) &&
+        new URL(reqInfo.url, location.href).origin === location.origin) {
+      const userId = Number(safeParse(reqInfo.reqBody)?.userId);
+      myBatchSession = null;
+      if (status === 200 && safeParse(responseText)?.code === 1 &&
+          Number.isSafeInteger(userId) && userId > 0) {
+        const headers = new Headers(reqInfo.headers);
+        headers.delete('Content-Length');
+        headers.set('Content-Type', 'application/json');
+        myBatchSession = { userId, headers };
+      }
+      // Never serialize session headers into DOM attributes or postMessage.
+      if (window !== window.top && window.parent === window.top) {
+        window.frameElement?.__daBatchReady?.(myBatchSession);
       }
     }
     if (/\/api\/task\/batchList(?:\?|$)/.test(reqInfo.url) && reqInfo.reqBody) {
@@ -245,15 +256,21 @@
       const task = document.getElementById('da-claim-id')?.value.trim();
       if (!/^\d{4,8}$/.test(task)) return;
       const quantity = document.getElementById('da-claim-count');
+      // QC uses the platform's manual batch picker, never takeBatch.
+      if (quantity?.max !== '3') return;
       const cap = Number(quantity.max) || Infinity;
       let remaining = document.getElementById('da-claim-mode').value === 'all' ? cap : Number(quantity.value);
       if (remaining > cap || !(remaining > 0)) return;
       const channel = new MessageChannel();
       const port = channel.port1;
-      let busy = false, frame;
+      let busy = false, frame, session;
       function close() {
         clearTimeout(expiry);
-        frame?.remove();
+        if (frame) {
+          delete frame.__daBatchReady;
+          frame.remove();
+        }
+        session = null;
         remaining = 0;
         port.close();
       }
@@ -271,31 +288,38 @@
         try {
           // Get the current account from the platform's own "My batches" request.
           // Load it in the background only when this page doesn't have it.
-          if (!frame && location.pathname !== '/anno-main/task/myBatch') {
+          if (!frame && location.pathname === '/anno-main/task/myBatch') session = myBatchSession;
+          if (!session && !frame) {
             frame = document.createElement('iframe');
             frame.hidden = true;
             frame.src = '/anno-main/task/myBatch';
-            document.body.appendChild(frame);
-          }
-          let userId;
-          for (let i=0; i<80 && remaining; i++) {
-            const doc = frame ? frame.contentDocument : document;
-            userId = Number(doc?.documentElement?.dataset.daMyBatchUser);
-            if (userId) break;
-            await new Promise(resolve => setTimeout(resolve,100));
+            session = await new Promise(resolve => {
+              const timer = setTimeout(() => resolve(null), 8000);
+              frame.__daBatchReady = value => {
+                clearTimeout(timer);
+                delete frame.__daBatchReady;
+                resolve(value);
+              };
+              document.body.appendChild(frame);
+            });
           }
           if (!remaining) return;
-          if (!userId) return reply({ok:false,message:'Không đọc được tài khoản. Mở Lô 2D của tôi và thử lại.'});
+          if (!session) return reply({ok:false,message:'Không xác nhận được tài khoản. Mở Lô 2D của tôi và kiểm tra đăng nhập.'});
+          const {userId, headers} = session;
           if (document.hidden || !button.isConnected || !button.getClientRects().length ||
               button.textContent !== 'Dừng' || document.getElementById('da-claim-id').value.trim() !== task)
             return reply({ok:false,message:'Đã dừng trước khi nhận.'});
           remaining--;
           const res = await origFetch.call(window, '/api/task/takeBatch', {
             method:'POST', credentials:'include', signal:AbortSignal.timeout(12000),
-            headers: { ...lastApiHeaders, 'Content-Type':'application/json' },
+            headers,
             body:JSON.stringify({ userId, taskId:Number(task) })
           });
           const json = safeParse(await res.text());
+          if (res.status === 401 || /token校验失败|token验证失败|token已过期|invalid token|token expired/i.test(json?.message)) {
+            myBatchSession = null;
+            return reply({ok:false,message:'Nền tảng từ chối phiên đăng nhập. Vui lòng đăng nhập lại rồi thử nhận job.'});
+          }
           reply({ok:res.ok && json?.code === 1, message:String(json?.message || 'Kiểm tra Lô 2D của tôi trước khi thử lại.')});
         } catch {
           reply({ok:false,message:'Chưa rõ kết quả. Kiểm tra Lô 2D của tôi trước khi thử lại.'});
@@ -316,11 +340,7 @@
       const headers = {};
       try {
         const h = init.headers || (req && req.headers);
-        if (h && typeof h.forEach === 'function') {
-          h.forEach((v, k) => { headers[k] = v; });
-        } else if (h && typeof h === 'object') {
-          Object.assign(headers, h);
-        }
+        if (h) new Headers(h).forEach((v, k) => { headers[k] = v; });
       } catch (e) {}
 
       const reqBody = typeof init.body === 'string' ? init.body : null;

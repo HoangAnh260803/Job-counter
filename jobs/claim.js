@@ -50,9 +50,9 @@
   }
 
   const $ = id => document.getElementById(id);
-  function currentAccount() {
-    const header = document.querySelector('header,.n-layout-header,.navbar,.app-header');
-    const text = header?.innerText || document.body.innerText.slice(0,1500);
+  function currentAccount(doc = document) {
+    const header = doc.querySelector('header,.n-layout-header,.navbar,.app-header');
+    const text = header?.innerText || doc.body?.innerText.slice(0,1500) || '';
     return text.split('\n').map(line => line.trim()).find(line => accountPattern.test(line)) || '';
   }
   window.__daAccount = currentAccount;
@@ -148,6 +148,24 @@
         const stopped = () => cancel || account !== currentAccount() || document.hidden || input.value.trim() !== id || !section.getClientRects().length;
         const progress = () => 'ID ' + id + ' · Đã nhận ' + count + (limit === Infinity ? '' : '/' + limit) + ' job';
         status.textContent = progress() + '…';
+        if (isQC(account)) {
+          const {batches, outcome} = await window.__daClaimQC({
+            id, limit, stopped, sameAccount: doc => currentAccount(doc) === account,
+            report: n => { count = n; status.textContent = progress() + '…'; },
+            submitting: n => {
+              button.disabled = true;
+              status.textContent = 'ID ' + id + ' · Đang xác nhận ' + n + ' lô…';
+            }
+          });
+          if (!batches) {
+            status.textContent = progress() + ' · ' + outcome;
+            return;
+          }
+          count = batches.length;
+          status.textContent = progress() + (count === 1 ? ' · Lô ' + batches[0] :
+            count === limit ? ' · Đã nhận đủ số lượng' : ' · Nền tảng đã xác nhận');
+          return;
+        }
         port = await claimPort(id);
         const outcome = await runClaims({
           account, limit, stopped, claim: () => claimOne(port),
@@ -155,7 +173,7 @@
         });
         showOutcome(status, id, account, outcome, count ? progress() : 'ID ' + id);
       } catch (err) {
-        status.textContent = 'ID ' + id + ' · Đã nhận ' + count + ' job. ' + err.message;
+        status.textContent = 'ID ' + id + ' · ' + (count ? 'Đã nhận ' + count + ' job. ' : '') + err.message;
       } finally {
         port?.postMessage('stop');
         port?.close();
