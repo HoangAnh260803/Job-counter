@@ -1,6 +1,35 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {updateDrift, meaningfulNav} = require('../core/panel');
+const {updateDrift, updateAccel, meaningfulNav} = require('../core/panel');
+test('Acceleration keeps a negative sign and reads the viewer playback input',()=>{
+  const {extractMetricTextFallback,extractValueFromText,readVideoTimestamp} = require('../video/video-check');
+  assert.equal(extractMetricTextFallback('Accel: -4.25 m/s²','Accel','m/s²'),-4.25);
+  assert.equal(extractValueFromText('−4.25 m/s²','m/s²'),-4.25);
+  const input={nodeType:1,tagName:'INPUT',children:[],value:'2026-12-04 16:19:20.244'};
+  assert.equal(readVideoTimestamp(input).ms,Date.UTC(2026,11,4,16,19,20,244));
+});
+test('Acceleration needs more than two seconds at the inclusive threshold',()=>{
+  for (const value of [4,4.2,-4,-5]) {
+    const state={};
+    for (let i=0;i<=10;i++) updateAccel(state,{rawAccel:value,videoTimeMs:i*200},1,i*200);
+    assert.equal(state.warning,false);
+    updateAccel(state,{rawAccel:value,videoTimeMs:2200},1,2200);
+    assert.equal(state.note,value>0?'Quá nhanh':'Phanh gấp');
+    assert.equal(state.warning,true);
+  }
+});
+test('Accel does not combine separated samples, cached values, opposite signs or clips',()=>{
+  for (const change of [{rawAccel:null,accel:4},{rawAccel:-4},{rawAccel:3.99},{playing:false},
+    {videoTimeMs:0},{videoTimeMs:1600},{videoTimeMs:9000},{epoch:2},{frameHref:'other'}]) {
+    const state={};
+    for(let i=0;i<15;i++) updateAccel(state,{rawAccel:4,videoTimeMs:i*200,...(i===9?change:{})},1,i*200);
+    assert.equal(state.warning,false);
+  }
+  const state={};
+  updateAccel(state,{rawAccel:-4,playbackMs:0},1,0);
+  updateAccel(state,{rawAccel:-3,playbackMs:200},1,200);
+  assert.equal(state.note,'Không đủ thời gian');
+});
 test('H and custom shortcuts ignore typing, IME and repeated keys', () => {
   const {DEFAULT_SHORTCUT, matchesShortcut} = require('../core/shortcut');
   for (const shortcut of [DEFAULT_SHORTCUT,{code:'KeyQ',altKey:true}]) {

@@ -8,7 +8,7 @@
   let navigationInstructionSeen = false;
   let socketDrivingSignal = null;
   let socketStatus = '';
-  window.addEventListener('message', (event) => {
+  if (typeof window !== 'undefined') window.addEventListener('message', (event) => {
     const data = event && event.data;
     if (!data || data.source !== 'DA_JOB_EXT') return;
     if (data.type === 'WS_STATUS') {
@@ -63,7 +63,7 @@
     if (!el || el.children.length > MAX_CHILDREN_TO_TEST) return '';
     const t = el.textContent;
     if (!t || t.length > 64) return '';
-    return t.replace(/\s+/g, ' ').trim();
+    return t.replace(/−/g,'-').replace(/\s+/g, ' ').trim();
   }
 
   // Gom tất cả element (có cả shadow DOM) trong 1 lần duyệt, theo thứ tự xuất hiện trong trang
@@ -133,7 +133,7 @@
   function extractValueFromText(text, unitPattern) {
     if (!text) return null;
     const re = new RegExp('(-?\\d+(?:\\.\\d+)?)\\s*' + unitPattern, 'i');
-    const m = text.match(re);
+    const m = text.replace(/−/g,'-').match(re);
     if (!m) return null;
     const num = Number(m[1]);
     return Number.isFinite(num) ? num : null;
@@ -210,7 +210,7 @@
       }
     }
 
-    const afterRe = new RegExp(labelPattern + '([^\\n]{0,32})' + value + '\\s*' + unitPattern, 'ig');
+    const afterRe = new RegExp(labelPattern + '([^\\n]{0,32}?)' + value + '\\s*' + unitPattern, 'ig');
     while ((m = afterRe.exec(fullText)) !== null) {
       const between = m[1] || '';
       if (!forbiddenBetweenPattern || !forbiddenBetweenPattern.test(between)) {
@@ -242,11 +242,12 @@
     let bestWithoutMs = null;
 
     for (const el of elements) {
-      const txt = readShortText(el);
+      const txt = el.tagName === 'INPUT' ? el.value.trim() : readShortText(el);
       if (!txt || txt.length > 40 || !exactRe.test(txt)) continue;
       if (!isVisible(el)) continue;
       const parsed = parseTimestampText(txt);
       if (!parsed) continue;
+      if (el.tagName === 'INPUT' && txt.includes('.')) return parsed;
       if (txt.includes('.')) bestWithMs = parsed;
       else if (!bestWithoutMs) bestWithoutMs = parsed;
     }
@@ -369,7 +370,7 @@
     if (speed === null) speed = extractSpeedNearMap(elements, mapLabels);
 
     if (speed === null || map === null || accel === null) {
-      const fullText = collectVisibleText(root);
+      const fullText = collectVisibleText(root).replace(/−/g,'-');
       if (speed === null) {
         speed = extractMetricTextFallback(
           fullText,
@@ -414,6 +415,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       extractMetricsFromDocument,
+      extractMetricTextFallback,
+      extractValueFromText,
       parseTimestampText,
       readVideoTimestamp,
       matchesShortcut
@@ -519,7 +522,7 @@
     const playbackMs = video && Number.isFinite(video.currentTime) && video.readyState >= 2
       ? video.currentTime * 1000 : null;
     const payload = {
-      playbackMs, epoch, rawSpeed: m.speed,
+      playbackMs, epoch, rawSpeed: m.speed, rawAccel: m.accel,
       speed: hasAny ? lastGood.speed : m.speed,
       map: hasAny ? lastGood.map : m.map,
       accel: hasAny ? lastGood.accel : m.accel,

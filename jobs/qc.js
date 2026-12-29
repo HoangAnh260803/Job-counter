@@ -103,6 +103,22 @@
     return location.pathname==='/anno-main/task/batch' && new URLSearchParams(location.search).get('taskId')===id;
   }
 
+  // Increase the page size only in our private frame. Leave user filters untouched.
+  async function expandList(doc, active) {
+    const size = doc.querySelector('.n-pagination .n-select');
+    const current = Number(size?.textContent.match(/(\d+)\s*\/\s*page/i)?.[1]);
+    const total = Number(doc.querySelector('.n-pagination')?.textContent.match(/Tổng\s*(\d+)/i)?.[1]);
+    if (!current || current >= 200 || total<=current || !active()) return;
+    const control = size.querySelector('.n-base-selection') || size;
+    control.click();
+    const option = await waitForUI(()=>doc,()=>all(doc,'.n-base-select-option')
+      .find(el=>/^200\s*\/\s*page$/i.test(text(el)) && el.getClientRects().length),()=>!active(),null,300);
+    if (!option) { control.click(); return; }
+    option.click();
+    await waitForUI(()=>doc,()=>doc.querySelectorAll('.n-data-table tbody tr').length>current,
+      ()=>!active(),null,1200);
+  }
+
   function makeFrame(src) {
     const frame = document.createElement('iframe');
     frame.style.cssText = 'position:fixed;left:-4000px;top:0;width:1920px;height:1080px;pointer-events:none;opacity:0';
@@ -193,6 +209,12 @@
         const d=pageDoc();
         throw Error(err.message+' '+d?.location.pathname+' · '+d?.querySelectorAll('tbody tr').length+' dòng.');
       });
+      if (!direct) {
+        const firstPage = await read(new Set());
+        if (!firstPage.some(item=>item.action) || options.limit>1) {
+          await expandList(doc,active);
+        }
+      }
       return await runRows({...options,read,next,take});
     } finally { if (!options.batchFrame) frame.remove(); }
   }
@@ -235,7 +257,11 @@
         const index = all(table,'thead th').findIndex(th => text(th).toLowerCase()==='id');
         return text(row.cells[index<0?1:index] || row)===id;
       });
-      if (!await wait(rowForId,null)) return null;
+      // A completed empty search is conclusive. Do not spend the whole timeout on it.
+      const result = await wait(()=>rowForId() ||
+        (!doc.querySelector('.n-spin--show,.ant-spin-spinning') &&
+          all(doc,'.n-data-table .n-empty,.ant-table .ant-empty,.el-table__empty-text').find(el=>el.getClientRects().length)),null);
+      if (!result || !rowForId()) return null;
       const collect = await wait(()=>{
         const row = rowForId();
         const action = row && button(row,'Thu thập lô');

@@ -85,6 +85,32 @@
     };
   }
 
+  function updateAccel(state, sample, source, now) {
+    const time = sample.videoTimeMs ?? sample.playbackMs;
+    const value = sample.rawAccel;
+    const elapsed = now - state.at;
+    const step = time - state.time;
+    const reset = state.source !== source || state.epoch !== sample.epoch ||
+      state.clip !== sample.frameHref || step < 0 || elapsed > 800 ||
+      step > Math.max(450, elapsed * 2.5);
+    if (reset) Object.assign(state,{direction:0,note:'',warning:false});
+    const valid = Number.isFinite(value) && Number.isFinite(time) &&
+      sample.playing !== false && (reset || step > 0);
+    const direction = !valid ? 0 : value >= 4 ? 1 : value <= -4 ? -1 : 0;
+    if (direction && direction !== state.direction) {
+      state.start = time;
+      state.warning = false;
+      state.note = 'Chưa đủ thời gian';
+    }
+    if (direction && time - state.start > 2000) {
+      state.warning = true;
+      state.note = direction > 0 ? 'Quá nhanh' : 'Phanh gấp';
+    } else if (!direction && state.direction && !state.warning) {
+      state.note = 'Không đủ thời gian';
+    }
+    Object.assign(state,{direction,source,time,at:now,epoch:sample.epoch,clip:sample.frameHref});
+  }
+
   function updateDrift(state, sample, source, now) {
     const t = sample.videoTimeMs ?? sample.playbackMs, speed = sample.rawSpeed;
     const step = t - state.time, elapsed = now - state.at;
@@ -119,7 +145,7 @@
       bandLabel,
       formatShortcutFromEvent,
       matchesShortcut,
-      clampPosition, updateDrift, meaningfulNav
+      clampPosition, updateDrift, updateAccel, meaningfulNav
     };
   }
 
@@ -181,6 +207,7 @@
   let panelEl = null;
 
   const drift = { pending: false };
+  let acceleration = {};
 
   function saveUiState() {
     try {
@@ -332,9 +359,7 @@
             <button id="da-front" type="button" aria-pressed="false" style="flex:1;background:#2563eb;color:white;border:0;border-radius:6px;padding:6px;cursor:pointer;">Đầu xe</button>
             <button id="da-side" type="button" aria-pressed="false" style="flex:1;background:#2563eb;color:white;border:0;border-radius:6px;padding:6px;cursor:pointer;">Bên hông</button>
           </div>
-          <div id="dvc-live" style="margin-top:8px;padding:8px;background:#1e293b;border-radius:6px;color:#cbd5e1;line-height:1.55;">
-            Speed: <b>— km/h</b><br>Map Limit: <b>— km/h</b><br>Accel: <b>— m/s²</b>
-          </div>
+          <div id="dvc-accel-note" role="status" style="margin-top:6px;font-weight:600"></div>
           <div id="dvc-result" style="margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #334155;font-weight:600;line-height:1.4;">
             Đang chờ dữ liệu video…
           </div>
@@ -669,24 +694,17 @@
 
   function renderCheckerEvaluation() {
     if (!panelEl) return;
-    const liveEl = $('dvc-live');
+    const note = $('dvc-accel-note');
     const resultEl = $('dvc-result');
-    if (!liveEl || !resultEl) return;
+    if (!note || !resultEl) return;
+    if (note.textContent !== (acceleration.note || '')) note.textContent = acceleration.note || '';
+    note.style.color = acceleration.warning ? '#fca5a5' : '#94a3b8';
+    // Keep the selected result intact while the user copies it.
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && resultEl.contains(selection.anchorNode)) return;
 
-    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const rule = computeSpeedRule(uiState.cfg, metrics.map);
     const cls = classifySpeed(metrics.speed, rule);
-
-    const instruction = meaningfulNav(metrics.navSample);
-    const navDiag = instruction && !metrics.navigationLost
-      ? '<br>Điều hướng: <b style="color:#93c5fd;">' + esc(translateNav(instruction)) + '</b>' : '';
-
-    liveEl.innerHTML =
-      `Speed: <b style="color:#facc15;">${metrics.speed ?? '—'} km/h</b>` +
-      `<br>Map Limit: <b>${metrics.map ?? '—'} km/h</b>` +
-      `<br>Accel: <b>${metrics.accel ?? '—'} m/s²</b>` +
-      (metrics.autoDrive ? `<br>Chế độ: <b style="color:#fca5a5;">Auto Drive</b>` : '') +
-      navDiag;
 
     if (metrics.autoDrive) {
       resultEl.textContent = 'Không hợp lệ · Auto Drive';
@@ -985,6 +1003,7 @@
   }
 
   function replayReset() {
+    acceleration = {};
     Object.assign(drift, {source:null, armed:false, moved:false, pending:false});
     if (panelEl && isViewerPage) renderCheckerEvaluation();
   }
@@ -1033,6 +1052,9 @@
       }
       if (isViewerPage && !document.hidden && (p.rawSpeed != null || drift.source === event.source)) {
         updateDrift(drift, p, event.source, now);
+      }
+      if (isViewerPage && !document.hidden && (p.rawAccel != null || acceleration.source === event.source)) {
+        updateAccel(acceleration, p, event.source, now);
       }
       renderCheckerEvaluation();
     }
@@ -1116,6 +1138,7 @@
       if (next === isViewerPage && authenticated === loggedIn) return;
       authenticated = loggedIn;
       if (!loggedIn) $('da-details-popup')?.remove();
+      acceleration = {};
       Object.assign(drift, {source:null, armed:false, moved:false, pending:false});
       isViewerPage = next;
       uiState.activeTab = next ? 'checker' : 'jobs';

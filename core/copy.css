@@ -1,0 +1,10 @@
+body :is(p, span, td, th, pre, code, label, li, a, input, textarea, div:not([role=slider]):not([draggable=true])),
+#da-unified-panel :is(#da-query-out, #da-query-out *, #dvc-result, #dvc-accel-note, #da-claim-status) {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+body :is(button, [role=slider], #da-drag-handle) *,
+#da-drag-handle, body canvas {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
