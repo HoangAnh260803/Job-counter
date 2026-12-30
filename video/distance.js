@@ -186,10 +186,8 @@
     }
     return null;
   }
-  function readView(button) {
+  function readView(button, scratch, ctx) {
     const r = button.getBoundingClientRect();
-    const scratch = document.createElement('canvas');
-    const ctx = scratch.getContext('2d',{willReadFrequently:true});
     for (const canvas of document.querySelectorAll('canvas')) {
       const rect = canvas.getBoundingClientRect();
       if (rect.width < 120 || rect.height < 100 || r.left < rect.left || r.left > rect.right ||
@@ -204,6 +202,35 @@
     }
     return null;
   }
+  // Sample the ruler redraw before compositing clears WebGL's default buffer.
+  // Only allocate a 2D copy for this measurement, never change viewer contexts.
+  async function captureView() {
+    const scratch = document.createElement('canvas');
+    const ctx = scratch.getContext('2d',{willReadFrequently:true});
+    if (!ctx) return null;
+    try {
+      return await new Promise(resolve => {
+        let frame, attempts = 0;
+        const timeout = setTimeout(() => {
+          cancelAnimationFrame(frame);
+          resolve(null);
+        }, 400);
+        function sample() {
+          const button = ruler();
+          const view = button && readView(button, scratch, ctx);
+          if (view || ++attempts >= 6) {
+            clearTimeout(timeout);
+            resolve(view);
+          } else {
+            frame = requestAnimationFrame(sample);
+          }
+        }
+        frame = requestAnimationFrame(sample);
+      });
+    } finally {
+      scratch.width = 0;
+    }
+  }
   async function measure(mode) {
     let button = ruler();
     if (!button) return 'Không tìm thấy Measure distance trong khung 3D.';
@@ -214,9 +241,10 @@
     }
     if (/distance \(3D/i.test(label(button))) return 'Nhấp đúp thước để chuyển sang 2D.';
     button.click();
+    const capture = captureView();
     button = await waitForRuler(true);
     if (!button) return 'Chưa bật được thước. Kiểm tra Measure distance trong khung 3D.';
-    const view = readView(button);
+    const view = await capture;
     const points = view && nearest(view.image,mode);
     async function cancelMeasurement(message) {
       button = ruler();

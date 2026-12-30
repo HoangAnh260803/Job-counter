@@ -115,6 +115,19 @@ test('Close ruler on failed detection, reopen for successful measurements and tr
     dispatchEvent() {}
   };
   const layers = [];
+  let frames = 0, reads = 0;
+  const scratch = {
+    getContext(type) {
+      assert.equal(type,'2d');
+      return {
+        drawImage() {},
+        getImageData() {
+          // Simulate a cleared WebGL buffer until the viewer redraws.
+          return ++reads === 1 ? {data:new Uint8ClampedArray(4)} : image;
+        }
+      };
+    }
+  };
   const button = () => ({
     getClientRects: () => [1],
     getBoundingClientRect: () => ({left:10,top:10}),
@@ -126,12 +139,15 @@ test('Close ruler on failed detection, reopen for successful measurements and tr
   vm.runInNewContext(fs.readFileSync(require.resolve('../video/distance'), 'utf8'), {
     location: {hostname:'10.154.0.221'}, window,
     MouseEvent: class {}, PointerEvent: class {},
-    setTimeout: fn => fn(), setInterval: fn => { monitor = fn; }, clearInterval: () => {},
+    requestAnimationFrame: fn => { frames++; queueMicrotask(fn); },
+    cancelAnimationFrame: () => {}, clearTimeout,
+    setTimeout: (fn,ms) => ms === 400 ? setTimeout(fn,ms) : fn(),
+    setInterval: fn => { monitor = fn; }, clearInterval: () => {},
     document: {
       querySelector: () => null,
       querySelectorAll: selector => selector === 'canvas' ? layers : [button()],
       elementFromPoint: () => covered ? null : canvas,
-      createElement: () => ({getContext: () => ({drawImage() {}, getImageData: () => image})})
+      createElement: () => scratch
     }
   });
   async function measure(mode) {
@@ -146,7 +162,10 @@ test('Close ruler on failed detection, reopen for successful measurements and tr
     if (!layers.length) layers.push(canvas);
   }
   assert.equal(monitor,undefined);
+  assert.equal(frames,6+2+1);
+  assert.equal(scratch.width,0);
   clicks.length = 0;
+  reads = 0;
   vehicle(0,-138);
   vehicle(65,0);
   for (const mode of ['side','front','front','side']) {

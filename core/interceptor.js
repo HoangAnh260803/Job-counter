@@ -1,17 +1,6 @@
 (function () {
   'use strict';
 
-  // Keep the paused 3D frame readable for the distance tool after compositing.
-  if (location.hostname === '10.154.0.221' && window !== window.top) {
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (type, options) {
-      if (/^(?:webgl2?|experimental-webgl)$/.test(type)) {
-        return getContext.call(this, type, { ...options, preserveDrawingBuffer: true });
-      }
-      return getContext.apply(this, arguments);
-    };
-  }
-
   // Không parse response quá lớn (tránh tốn CPU và RAM)
   const MAX_PARSE_CHARS = 3000000;
   const MAX_LOG_ENTRIES = 30;
