@@ -1,6 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {updateDrift, updateAccel, meaningfulNav} = require('../core/panel');
+const {updateDrift, updateAccel, meaningfulNav, parseJobIds} = require('../core/panel');
+test('Job lookup accepts spaces and existing separators without empty IDs', () => {
+  assert.deepEqual(parseJobIds('17915 17916  17917'), ['17915','17916','17917']);
+  assert.deepEqual(parseJobIds(' 17915,\t17916; 17917\n17918 '), ['17915','17916','17917','17918']);
+  assert.deepEqual(parseJobIds(' , ; '), []);
+});
 test('Acceleration keeps a negative sign and reads the viewer playback input',()=>{
   const {extractMetricTextFallback,extractValueFromText,readVideoTimestamp} = require('../video/video-check');
   assert.equal(extractMetricTextFallback('Accel: -4.25 m/s²','Accel','m/s²'),-4.25);

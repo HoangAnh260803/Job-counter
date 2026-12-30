@@ -139,8 +139,13 @@
     return /\b(?:straight|left|right|turn|merge|exit|ramp|roundabout|ring)\b|đi thẳng|rẽ|trái|phải|quay đầu|vòng xuyến|nhập làn/i.test(text) ? text : '';
   }
 
+  function parseJobIds(raw) {
+    return raw.split(/[\s,;]+/).filter(Boolean);
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+      parseJobIds,
       computeSpeedRule,
       bandLabel,
       formatShortcutFromEvent,
@@ -374,7 +379,7 @@
         <div id="da-view-jobs" style="padding:10px 12px;display:none;">
           <div id="da-api-status" style="margin-bottom:8px;font-size:11px;color:#fbbf24;line-height:1.4;"></div>
           <div id="da-job-query-row" style="display:flex;gap:6px;margin-bottom:8px;">
-            <input id="da-batch-input" autocomplete="off" type="text" placeholder="Nhập ID job (cách nhau bằng dấu phẩy)" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:12px;min-width:0;" />
+            <input id="da-batch-input" autocomplete="off" type="text" placeholder="Nhập ID job, ví dụ 17915 17916" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid #475569;background:#1e293b;color:#fff;font-size:12px;min-width:0;" />
             <button id="da-query-btn" style="background:#2563eb;color:#fff;border:none;border-radius:6px;padding:5px 10px;cursor:pointer;font-weight:600;">Tra cứu</button>
           </div>
           <div style="position:relative;">
@@ -586,7 +591,7 @@
       const inputEl = $('da-batch-input');
       const outEl = $('da-query-out');
       const raw = (inputEl && inputEl.value) || '';
-      const queries = raw.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+      const queries = parseJobIds(raw);
       if (!queries.length) return;
       const version = ++lookupVersion;
       details.style.display = 'none';

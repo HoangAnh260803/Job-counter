@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Data Annotation Assistant",
-  "version": "1.5.0",
+  "version": "1.5.5",
   "description": "Gộp tra cứu Job theo Lô ID, kiểm tra tốc độ/gia tốc và điều kiện hợp lệ của video, cùng sổ tay quy tắc gán nhãn.",
   "permissions": [
     "activeTab",
