@@ -74,7 +74,7 @@ Job-counter/
 
 ## Repository
 
-[GitHub – HoangAnh260803/Job-counter](https://github.com/HoangAnh260803/Job-counter)
+[GitHub – KinBbi-x/Job-counter](https://github.com/KinBbi-x/Job-counter)
 
 ---
 
