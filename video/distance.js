@@ -218,15 +218,21 @@
     if (!button) return 'Chưa bật được thước. Kiểm tra Measure distance trong khung 3D.';
     const view = readView(button);
     const points = view && nearest(view.image,mode);
-    const hint = mode === 'front' ? 'đầu xe mình → đuôi xe trước' : 'hông xe mình → hông xe bên cạnh';
-    const manual = 'Chọn ' + hint + '. Nhấp đúp điểm cuối.';
-    if (!points) return {active:true, message:(view ? 'Chưa nhận diện đủ xe. ' : 'Chưa đọc được hình 3D. ') + manual};
+    async function cancelMeasurement(message) {
+      button = ruler();
+      if (active(button)) {
+        button.click();
+        await waitForRuler(false);
+      }
+      return {active:active(), message};
+    }
+    if (!points) return cancelMeasurement('Chưa nhận diện đủ xe.');
     const coords = points.map(([x,y]) => [
       Math.floor(view.rect.left + (x+.5)*view.rect.width/view.image.width),
       Math.floor(view.rect.top + (y+.5)*view.rect.height/view.image.height)
     ]);
     const targets = coords.map(([x,y]) => document.elementFromPoint(x,y));
-    if (targets.some(el => el !== view.canvas)) return {active:true, message:'Điểm đo bị che. ' + manual};
+    if (targets.some(el => el !== view.canvas)) return cancelMeasurement('Điểm đo bị che.');
     for (let i = 0; i < 2; i++) {
       if (!active()) return 'Hãy kiểm tra thước trong khung 3D.';
       const [clientX,clientY] = coords[i];

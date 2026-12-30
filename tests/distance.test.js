@@ -104,14 +104,20 @@ for (const angle of [0, .14, -.29]) {
   }
 }
 
-test('Reopen ruler for every new measurement and reset on manual close', async () => {
+test('Close ruler on failed detection, reopen for successful measurements and track manual close', async () => {
   const vm = require('node:vm');
   const fs = require('node:fs');
-  let receive, monitor, enabled = false;
+  let receive, monitor, enabled = false, covered = false;
   const clicks = [], messages = [];
+  const {image,vehicle} = scene(0);
+  const canvas = {
+    getBoundingClientRect: () => ({left:0,top:0,right:500,bottom:500,width:500,height:500}),
+    dispatchEvent() {}
+  };
+  const layers = [];
   const button = () => ({
     getClientRects: () => [1],
-    getBoundingClientRect: () => ({}),
+    getBoundingClientRect: () => ({left:10,top:10}),
     title: enabled ? 'Cancel measuring' : 'Measure distance (2D)',
     getAttribute: () => null,
     click() { enabled = !enabled; clicks.push(enabled); }
@@ -119,21 +125,41 @@ test('Reopen ruler for every new measurement and reset on manual close', async (
   const window = { top: {}, addEventListener: (_,fn) => { receive = fn; } };
   vm.runInNewContext(fs.readFileSync(require.resolve('../video/distance'), 'utf8'), {
     location: {hostname:'10.154.0.221'}, window,
+    MouseEvent: class {}, PointerEvent: class {},
     setTimeout: fn => fn(), setInterval: fn => { monitor = fn; }, clearInterval: () => {},
     document: {
       querySelector: () => null,
-      querySelectorAll: selector => selector === 'canvas' ? [] : [button()],
-      createElement: () => ({getContext: () => ({})})
+      querySelectorAll: selector => selector === 'canvas' ? layers : [button()],
+      elementFromPoint: () => covered ? null : canvas,
+      createElement: () => ({getContext: () => ({drawImage() {}, getImageData: () => image})})
     }
   });
-  for (const mode of ['side','front','front','side']) {
+  async function measure(mode) {
     await receive({source:window.top, origin:'http://10.154.0.145', data:{type:'DA_MEASURE', mode},
       ports:[{postMessage: m => messages.push(m), close() {}}]});
+  }
+  for (const mode of ['side','front','side']) {
+    await measure(mode);
+    assert.equal(enabled,false);
+    assert.equal(messages.at(-1).active,false);
+    assert.equal(messages.at(-1).message,'Chưa nhận diện đủ xe.');
+    if (!layers.length) layers.push(canvas);
+  }
+  assert.equal(monitor,undefined);
+  clicks.length = 0;
+  vehicle(0,-138);
+  vehicle(65,0);
+  for (const mode of ['side','front','front','side']) {
+    await measure(mode);
     assert.equal(messages.at(-1).active,true);
-    assert.ok(messages.at(-1).message.includes(mode === 'side' ? 'hông xe' : 'đầu xe'));
+    assert.equal(messages.at(-1).message,'');
   }
   assert.deepEqual(clicks,[true,false,true,false,true,false,true]);
   enabled = false;
   monitor();
   assert.equal(messages.at(-1).active,false);
+  covered = true;
+  await measure('front');
+  assert.equal(enabled,false);
+  assert.equal(messages.at(-1).message,'Điểm đo bị che.');
 });
