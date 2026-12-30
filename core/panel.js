@@ -363,6 +363,8 @@
           <div id="dvc-result" style="margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #334155;font-weight:600;line-height:1.4;">
             Đang chờ dữ liệu video…
           </div>
+          <button id="da-invalid" type="button" style="display:none;width:100%;box-sizing:border-box;margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #ef4444;color:#fca5a5;font:inherit;font-weight:600;line-height:1.4;text-align:left;cursor:pointer;user-select:text;"></button>
+          <div id="da-invalid-status" role="status" style="color:#cbd5e1;line-height:1.5"></div>
           <div id="da-distance" role="status" style="color:#93c5fd;font-size:12px;line-height:1.45;"></div>
         </div>
 
@@ -476,6 +478,27 @@
         const button = $('da-' + mode);
         button.setAttribute('aria-pressed', String(mode === selected));
         button.style.background = mode === selected ? '#047857' : '#2563eb';
+      }
+    };
+    $('da-invalid').onclick = async event => {
+      const button = event.currentTarget;
+      const reason = invalidReason();
+      if (!reason || button.disabled || button.dataset.reason !== reason.phrase || !event.isTrusted) return;
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && button.contains(selection.anchorNode)) return;
+      const url = location.href;
+      const status = $('da-invalid-status');
+      button.disabled = true;
+      status.textContent = 'Đang xử lý…';
+      try {
+        await globalThis.__daInvalid.confirmInvalid(document, reason,
+          () => location.href === url && isViewerPage && button.isConnected && invalidReason() === reason);
+        status.textContent = 'Đã nhấn Lưu · ' + reason.phrase;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+        renderCheckerEvaluation();
       }
     };
     for (const mode of ['front', 'side']) {
@@ -692,6 +715,10 @@
     return 'chưa đủ thông tin';
   }
 
+  function invalidReason() {
+    return globalThis.__daInvalid.detect(uiState.cfg.road, metrics, drift.pending);
+  }
+
   function renderCheckerEvaluation() {
     if (!panelEl) return;
     const note = $('dvc-accel-note');
@@ -699,19 +726,24 @@
     if (!note || !resultEl) return;
     if (note.textContent !== (acceleration.note || '')) note.textContent = acceleration.note || '';
     note.style.color = acceleration.warning ? '#fca5a5' : '#94a3b8';
+    const reason = invalidReason();
+    const confirm = $('da-invalid');
+    if (confirm.disabled) return;
+    if (confirm.dataset.reason !== (reason?.phrase || '')) {
+      confirm.dataset.reason = reason?.phrase || '';
+      confirm.style.display = reason ? 'block' : 'none';
+      resultEl.style.display = reason ? 'none' : 'block';
+      confirm.textContent = reason ? 'Không hợp lệ · ' + reason.label : '';
+      confirm.title = reason ? 'Nhấn để lưu lý do: ' + reason.phrase : '';
+      $('da-invalid-status').textContent = '';
+    }
+    if (reason) return;
     // Keep the selected result intact while the user copies it.
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && resultEl.contains(selection.anchorNode)) return;
 
     const rule = computeSpeedRule(uiState.cfg, metrics.map);
     const cls = classifySpeed(metrics.speed, rule);
-
-    if (metrics.autoDrive) {
-      resultEl.textContent = 'Không hợp lệ · Auto Drive';
-      resultEl.style.color = '#fca5a5';
-      resultEl.style.borderColor = '#ef4444';
-      return;
-    }
 
     if (drift.pending) {
       resultEl.innerHTML =
@@ -725,23 +757,6 @@
         drift.pending = false;
         renderCheckerEvaluation();
       });
-      return;
-    }
-
-    if (uiState.cfg.road === 'highway' && metrics.map === 0) {
-      resultEl.textContent = 'Không hợp lệ · Map Limit = 0 (cao tốc)';
-      resultEl.style.color = '#fca5a5';
-      resultEl.style.borderColor = '#ef4444';
-      return;
-    }
-
-    const hasViewerData = metrics.speed !== null || metrics.map !== null || metrics.accel !== null;
-    const navLost = metrics.navigationKnown ? metrics.navigationLost : hasViewerData;
-    // Mất điều hướng chỉ không hợp lệ ở đô thị; ở cao tốc vẫn xét bình thường
-    if (navLost && uiState.cfg.road === 'urban') {
-      resultEl.textContent = 'Không hợp lệ · Mất điều hướng';
-      resultEl.style.color = '#fca5a5';
-      resultEl.style.borderColor = '#ef4444';
       return;
     }
 

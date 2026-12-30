@@ -54,6 +54,7 @@
       ],
       "js": [
         "core/shortcut.js",
+        "core/invalid.js",
         "handbook/handbook-data.js",
         "handbook/handbook.js",
         "core/panel.js"
