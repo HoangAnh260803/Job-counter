@@ -33,7 +33,7 @@ async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,p
       assert.equal(url,'/api/task/takeBatch');
       assert.deepEqual(body,{taskId:17912,userId:42,batchId:body.batchId});
       calls.push(body.batchId);
-      return Response.json(take(body.batchId));
+      return Response.json(await take(body.batchId));
     }
   };
   window.top=window.parent=window;
@@ -80,7 +80,7 @@ async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,p
       if(data.page || data.verifying)return;
       if(data.ready){
         sizes.push(data.size);
-        if(cancel)button.textContent='Đang dừng';
+        button.textContent=cancel?'Đang dừng':'Đang nhận';
         port.postMessage('submit');
       } else resolve(data);
     };
@@ -100,19 +100,19 @@ test('Direct QC1 only claims a selected eligible batch on the requested task',as
   assert.deepEqual(result.batches,[19]);
   assert.equal(reads.length,1);
 });
-test('QC1 maximum snapshots pages, deduplicates IDs and dispatches groups of three',async()=>{
+test('QC1 maximum snapshots pages, deduplicates IDs and dispatches once',async()=>{
   const {calls,sizes,reads}=await run({count:'all',pages:[[row(1),row(2)],[row(2),row(3),row(4)]]});
   assert.deepEqual(calls,[1,2,3,4]);
-  assert.deepEqual(sizes,[3,1]);
+  assert.deepEqual(sizes,[4]);
   assert.equal(reads[1],'/api/task/batchList?page=2&size=200');
 });
-test('QC1 never retries ambiguous responses or submits the next group after an error',async()=>{
+test('QC1 counts all successes without retrying ambiguous responses',async()=>{
   const {calls,result}=await run({count:'all',pages:[[1,2,3,4].map(id=>row(id))],take:id=>{
     if(id===1)throw Error('network');
-    return {code:1,data:id===2};
+    return {code:1,data:id===2 || id===4};
   }});
-  assert.deepEqual(calls,[1,2,3]);
-  assert.deepEqual(result.batches,[2]);
+  assert.deepEqual(calls,[1,2,3,4]);
+  assert.deepEqual(result.batches,[2,4]);
   assert.match(result.message,/Chưa rõ/);
 });
 test('Empty list and cancellation both stop before any QC1 write',async()=>{
@@ -125,18 +125,40 @@ test('Empty list and cancellation both stop before any QC1 write',async()=>{
 
 test('Ten QC1 assignments with null data are verified in My batches, with no repeat submissions',async()=>{
   const ids=Array.from({length:10},(_,i)=>100+i);
+  let started=0, firstCompletion;
   const {calls,result,sizes}=await run({fromIndex:true,count:'10',pages:[ids.map(id=>row(id))],
-    take:()=>({code:1,message:'success',data:null}),
+    take:async()=>{
+      started++;
+      await new Promise(resolve=>setImmediate(resolve));
+      firstCompletion ??= started;
+      return {code:1,message:'success',data:null};
+    },
     personal:query=>query.split(',').map(n=>row(Number(n),{status:3,checkUserId:42}))});
-  assert.deepEqual(sizes,[3,3,3,1]);
+  assert.equal(firstCompletion,10);
+  assert.deepEqual(sizes,[10]);
   assert.deepEqual(calls,ids);
+  assert.deepEqual(result.batches,ids);
+});
+
+test('QC1 sends 23 claims together and pages only the verification reads',async()=>{
+  const ids=Array.from({length:23},(_,i)=>i+1);
+  const reads=[];
+  const {calls,result,sizes}=await run({count:'all',pages:[ids.map(id=>row(id))],
+    take:()=>({code:1,data:null}),personal:query=>{
+      const part=query.split(',');
+      reads.push(part.length);
+      return part.slice(0,10).map(id=>row(Number(id)));
+    }});
+  assert.deepEqual(sizes,[23]);
+  assert.deepEqual(calls,ids);
+  assert.deepEqual(reads,[10,10,3]);
   assert.deepEqual(result.batches,ids);
 });
 
 test('Null data does not count a missing, unrelated or differently assigned batch',async()=>{
   const {calls,result}=await run({count:'4',pages:[[1,2,3,4].map(n=>row(n))],
-    take:()=>({code:1,data:null}),personal:()=>[row(1,{taskId:12}),row(2,{checkUserId:77}),row(4)]});
-  assert.deepEqual(calls,[1,2,3]);
+    take:()=>({code:1,data:null}),personal:()=>[row(1,{taskId:12}),row(2,{checkUserId:77}),row(5)]});
+  assert.deepEqual(calls,[1,2,3,4]);
   assert.deepEqual(result.batches,[]);
   assert.match(result.message,/Chưa xác minh/);
 });

@@ -6,10 +6,10 @@ Các mốc dưới đây dựa trên lịch sử Git, bắt đầu từ 1.4.3. C
 
 - Gán nhãn gửi đồng thời tối đa 3 yêu cầu cho cùng Task ID sau một lần nhấn “Nhận”. Nền tảng quyết định Batch ID được cấp. Có thể dừng trước khi gửi.
 - **QC1 nhận trực tiếp qua API** sau khi nhấn “Nhận”. Tiện ích đọc danh sách lô chờ QC1 theo Task ID, loại Batch ID trùng, bỏ qua lô bị khóa, lô đã có người nhận và lô cần chọn nhiệm vụ con. Các lô có nhiệm vụ con cần xử lý trên trang.
-- QC1 nhận theo số lượng hoặc nhận tối đa các lô đủ điều kiện trong danh sách đã đọc, mỗi nhóm tối đa 3 yêu cầu đồng thời. Nhấn “Dừng” để ngăn gửi nhóm tiếp theo. Yêu cầu đã gửi vẫn được chờ xác nhận. Tài khoản xét duyệt (审核员) giữ quy trình qua giao diện.
+- QC1 nhập số lượng hoặc chọn “Nhận tối đa” rồi nhấn “Nhận”. Tiện ích gửi đồng thời một yêu cầu cho mỗi lô đủ điều kiện trong phạm vi đã chọn. Ví dụ, nếu có đủ 10 lô thì cả 10 yêu cầu được khởi tạo cùng lúc. Chỉ có thể nhấn “Dừng” trước khi gửi. Thời gian xử lý và số lô được cấp phụ thuộc vào trình duyệt và máy chủ. Tài khoản xét duyệt (审核员) giữ quy trình qua giao diện.
 - Nhận diện phiên khi “Lô 2D của tôi” tải danh sách trong khung con cùng nguồn. Ô nhập Task ID hiển thị trạng thái sẵn sàng của API QC1 trên trang này.
-- Sửa lỗi nhận 10 lô bị dừng ở nhóm đầu khi API trả thành công nhưng không có dữ liệu. Tiện ích đối chiếu từng Batch ID với “Lô 2D của tôi”, hiển thị các mã đã xác nhận cho lượt nhận tối đa 10 lô và dừng nếu chưa rõ kết quả. Phiên tải trước bị hết hạn được loại bỏ để lần bấm “Nhận” không dùng lại kết quả rỗng.
-- Đếm các lô đã được xác nhận dù một yêu cầu khác trong nhóm thất bại. Không tự gửi lại khi chưa rõ kết quả.
+- Khi API QC1 trả thành công nhưng không có dữ liệu, tiện ích đối chiếu với “Lô 2D của tôi” bằng các truy vấn song song, mỗi truy vấn tối đa 10 mã. Tiện ích hiển thị Batch ID khi có tối đa 10 lô được xác nhận. Phiên tải trước bị hết hạn được loại bỏ để lần bấm “Nhận” không dùng lại kết quả rỗng.
+- Đếm các lô đã được xác nhận dù một yêu cầu khác trong lượt nhận thất bại. Không tự gửi lại khi chưa rõ kết quả.
 - Chuẩn bị trang tra cứu khi mở ô nhận job. Bỏ quét video trong trang danh sách lô và giảm thời gian chờ khung phụ. Hiển thị thời gian từ lúc nhấn “Nhận” đến khi có kết quả.
 
 ## 1.5.5 — 30/12/2026

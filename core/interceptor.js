@@ -412,9 +412,9 @@
           if (closed) return;
           if (!session) return reply({ok:false,message:(sessionIssue || 'Không xác nhận được tài khoản.')+' Bấm Tìm kiếm trong Lô 2D của tôi rồi thử lại.'});
           const {userId, headers} = session;
-          const active = () => !closed && !document.hidden && button.isConnected &&
+          const active = (state='Dừng') => !closed && !document.hidden && button.isConnected &&
             button.getClientRects().length && document.getElementById('da-claim-id').value.trim()===task &&
-            (!qc || (qc===qcAccount() && button.textContent==='Dừng'));
+            (!qc || qc===qcAccount()) && button.textContent===state;
           function notify(data) {
             clearTimeout(expiry);
             expiry = setTimeout(close,25000);
@@ -426,7 +426,7 @@
               notify({...data,ready:true});
             });
             port.onmessage=null;
-            return proceed && active() && (qc || button.textContent==='Đang nhận');
+            return proceed && active('Đang nhận');
           }
           async function takeOne(batchId) {
             const res = await origFetch.call(window, '/api/task/takeBatch', {
@@ -454,36 +454,39 @@
               return reply({batches,message:'Chưa gửi yêu cầu nhận. '+err.message});
             }
             const {ids,special} = candidates;
-            for (let i=0;i<ids.length;i+=3) {
-              const group=ids.slice(i,i+3);
-              if (!active() || !await authorize({accepted:batches.length,size:group.length}))
+            if (ids.length) {
+              if (!active() || !await authorize({size:ids.length}))
                 return reply({batches,message:'Đã dừng'});
-              const settled=await Promise.allSettled(group.map(takeOne));
+              const settled=await Promise.allSettled(ids.map(takeOne));
               const errors=[];
-              const pending=group.filter((_,j)=>settled[j].value?.verify);
+              const pending=ids.filter((_,j)=>settled[j].value?.verify);
               const verified=new Set();
               if (pending.length) {
                 notify({verifying:pending.length});
-                try {
+                async function verifyIds(part) {
                   const response=await origFetch.call(window,personalPath+'?page=1&size=10',{
                     method:'POST',credentials:'include',headers,signal:AbortSignal.timeout(6000),
-                    body:JSON.stringify({key:'task_name',userId,id:pending.join(',')})
+                    body:JSON.stringify({key:'task_name',userId,id:part.join(',')})
                   });
                   const json=safeParse(await response.text());
                   if (response.ok && json?.code===1 && Array.isArray(json.data?.list)) {
                     for (const row of json.data.list) {
-                      if (String(row.taskId)===task && pending.includes(row.id) &&
+                      if (String(row.taskId)===task && part.includes(row.id) &&
                           (row.checkUserId==null || Number(row.checkUserId)===userId))
                         verified.add(row.id);
                     }
                   }
-                } catch { /* Unconfirmed writes must never be submitted again. */ }
+                }
+                // Only the read-back queries are paged. Never retry a write.
+                const lookups=[];
+                for (let i=0;i<pending.length;i+=10) lookups.push(verifyIds(pending.slice(i,i+10)));
+                await Promise.allSettled(lookups);
               }
               settled.forEach((r,j)=>{
-                if (r.value?.ok || verified.has(group[j])) batches.push(group[j]);
-                else if (r.value?.verify) errors.push('Chưa xác minh lô '+group[j]+'. Kiểm tra Lô 2D của tôi.');
+                if (r.value?.ok || verified.has(ids[j])) batches.push(ids[j]);
+                else if (r.value?.verify) errors.push('Chưa xác minh lô '+ids[j]+'. Kiểm tra Lô 2D của tôi.');
                 else errors.push(r.status==='fulfilled' ? r.value.message :
-                  'Chưa rõ kết quả lô '+group[j]+'. Kiểm tra Lô 2D của tôi trước khi thử lại.');
+                  'Chưa rõ kết quả lô '+ids[j]+'. Kiểm tra Lô 2D của tôi trước khi thử lại.');
               });
               if (errors.length) return reply({batches,message:[...new Set(errors)].join(' · ')});
             }

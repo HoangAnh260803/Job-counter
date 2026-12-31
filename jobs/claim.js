@@ -181,9 +181,10 @@
         status.textContent = progress() + '…';
         if (directQC(account)) {
           port = await claimPort(id);
-          const result = await claimGroup(port, stopped, ({accepted,size})=>{
-            count = accepted;
-            status.textContent = progress() + ' · Đang nhận ' + size + ' lô…';
+          const result = await claimGroup(port, stopped, ({size})=>{
+            button.disabled = true;
+            button.textContent = 'Đang nhận';
+            status.textContent = 'ID ' + id + ' · Đang nhận ' + size + ' lô…';
           },page=>{
             status.textContent = 'ID ' + id + ' · Đang tìm lô QC1 qua API · Trang ' + page;
           });
