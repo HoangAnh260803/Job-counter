@@ -3,9 +3,8 @@
 
   const accountPattern = /[^\s]+?\s*[-–]\s*(?:标注员|审核员|质检员|QC\s*1|Gán nhãn)$/i;
   const isQC = account => /[-–]\s*(?:审核员|质检员|QC\s*1)$/i.test(account);
-  const directQC = account => /[-–]\s*(?:质检员|QC\s*1)$/i.test(account);
   function requestedCount(account, value, all) {
-    if (!accountPattern.test(account)) throw Error('Không xác định được tài khoản gán nhãn hoặc QC1.');
+    if (!accountPattern.test(account)) throw Error('Không xác định được tài khoản gán nhãn hoặc QC.');
     if (all) return isQC(account) ? Infinity : 3;
     const n = Number(value);
     if (!Number.isSafeInteger(n) || n < 1) throw Error('Nhập số job nguyên dương.');
@@ -136,19 +135,7 @@
         status.textContent = '';
       }
     }
-    input.addEventListener('focus', event => {
-      sync();
-      if (event.isTrusted && !running && isQC(lastAccount) && !directQC(lastAccount)) window.__daPrepareQC();
-    });
-    let prepareTimer;
-    input.addEventListener('input', event => {
-      clearTimeout(prepareTimer);
-      if (!event.isTrusted || running || !isQC(lastAccount) || directQC(lastAccount)) return;
-      prepareTimer = setTimeout(() => {
-        if (!running && !document.hidden && input.getClientRects().length && /^\d{4,8}$/.test(input.value.trim()))
-          window.__daPrepareQC(input.value.trim());
-      },180);
-    });
+    input.addEventListener('focus',sync);
     sync();
     setInterval(sync, 1200);
 
@@ -166,7 +153,6 @@
         return;
       }
       const account = currentAccount();
-      clearTimeout(prepareTimer);
       const startedAt = performance.now();
       let count = 0, port;
       try {
@@ -179,36 +165,18 @@
         const stopped = () => cancel || account !== currentAccount() || document.hidden || input.value.trim() !== id || !section.getClientRects().length;
         const progress = () => 'ID ' + id + ' · Đã nhận ' + count + (limit === Infinity ? '' : '/' + limit) + ' job';
         status.textContent = progress() + '…';
-        if (directQC(account)) {
+        if (isQC(account)) {
           port = await claimPort(id);
           const result = await claimGroup(port, stopped, ({size})=>{
             button.disabled = true;
             button.textContent = 'Đang nhận';
             status.textContent = 'ID ' + id + ' · Đang nhận ' + size + ' lô…';
           },page=>{
-            status.textContent = 'ID ' + id + ' · Đang tìm lô QC1 qua API · Trang ' + page;
+            status.textContent = 'ID ' + id + ' · Đang tìm lô QC qua API · Trang ' + page;
           });
-          if (!result.batches) throw Error(result.message || 'Không xác nhận được kết quả QC1.');
+          if (!result.batches) throw Error(result.message || 'Không xác nhận được kết quả QC.');
           count = result.batches.length;
           status.textContent = progress() + (count && count<=10 ? ' · Lô '+result.batches.join(', ') : '') + ' · ' + result.message;
-          return;
-        }
-        if (isQC(account)) {
-          const {batches, outcome} = await window.__daClaimQC({
-            id, limit, stopped, sameAccount: doc => currentAccount(doc) === account,
-            report: n => { count = n; status.textContent = progress() + '…'; },
-            submitting: n => {
-              button.disabled = true;
-              status.textContent = 'ID ' + id + ' · Đang xác nhận ' + n + ' lô…';
-            }
-          });
-          if (!batches) {
-            status.textContent = progress() + ' · ' + outcome;
-            return;
-          }
-          count = batches.length;
-          status.textContent = progress() + (count === 1 ? ' · Lô ' + batches[0] :
-            count === limit ? ' · Đã nhận đủ số lượng' : ' · Nền tảng đã xác nhận');
           return;
         }
         port = await claimPort(id);

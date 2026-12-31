@@ -5,13 +5,13 @@ const source = require('node:fs').readFileSync(require.resolve('../core/intercep
 const row = (id,fields={})=>({id,taskId:17912,status:-3,supplierPlatformId:0,claimLock:0,
   filterStatus:0,checkUserId:null,subtask:null,...fields});
 
-async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,personal=()=>[],fromIndex=false}) {
+async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,personal=()=>[],fromIndex=false,role='质检员'}) {
   let click,port,focus;
   const calls=[],reads=[],sizes=[];
   const fields={'da-claim-id':{value:'17912'},'da-claim-count':{max:'',value:count},
     'da-claim-mode':{value:count==='all'?'all':'count'}};
   const button={id:'da-claim',textContent:'Nhận',isConnected:true,closest:()=>true,getClientRects:()=>[1]};
-  const document={getElementById:id=>fields[id],querySelector:()=>({innerText:'test-质检员'})};
+  const document={getElementById:id=>fields[id],querySelector:()=>({innerText:'test-'+role})};
   const location=new URL('http://10.154.0.145/anno-main/task/myBatch');
   const window={
     addEventListener(type,fn){if(type==='click')click=fn; if(type==='focusin')focus=fn;},
@@ -26,7 +26,7 @@ async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,p
         return Response.json({code:1,data:{list:personal(body.id)}});
       }
       if(url.startsWith('/api/task/batchList?')){
-        assert.deepEqual(body,{key:'task_name',taskId:'17912',userId:42,status:[-3]});
+        assert.deepEqual(body,{key:'task_name',taskId:'17912',userId:42,status:[role==='审核员'?-2:-3]});
         reads.push(url);
         return Response.json({code:1,data:{total:pages.length*200,list:pages[reads.length-1]}});
       }
@@ -88,6 +88,31 @@ async function run({pages,count='1',take=()=>({code:1,data:true}),cancel=false,p
   });
   port.close();
   return {result,calls,reads,sizes};
+}
+
+for (const count of ['10','all']) {
+  test('Review dispatches all eligible IDs before any response and verifies audit ownership, count='+count,async()=>{
+    const ids=Array.from({length:11},(_,i)=>i+10);
+    const audit=id=>row(id,{status:-2,statusDesc:'待审核',auditUserId:null});
+    const pages=[[row(1),{...audit(2),auditUserId:99},{...audit(3),statusDesc:'审核中'},
+      {...audit(4),claimLock:1},audit(10),...ids.map(audit)]];
+    let started=0, first;
+    const {calls,result,sizes}=await run({role:'审核员',pages,count,
+      take:async()=>{
+        started++;
+        await new Promise(resolve=>setImmediate(resolve));
+        first ??= started;
+        return {code:1,data:null};
+      },
+      personal:query=>query.split(',').map(id=>row(Number(id),{status:2,
+        auditUserId:id==='11'?99:42,checkUserId:77}))});
+    const expected=count==='all'?ids:ids.slice(0,10);
+    assert.equal(first,expected.length);
+    assert.deepEqual(sizes,[expected.length]);
+    assert.deepEqual(calls,expected);
+    assert.deepEqual(result.batches,expected.filter(id=>id!==11));
+    assert.match(result.message,/Chưa xác minh lô 11/);
+  });
 }
 
 test('Direct QC1 only claims a selected eligible batch on the requested task',async()=>{

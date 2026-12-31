@@ -69,7 +69,6 @@
       ],
       "js": [
         "jobs/content.js",
-        "jobs/qc.js",
         "jobs/claim.js"
       ],
       "run_at": "document_idle"

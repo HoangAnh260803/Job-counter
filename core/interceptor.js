@@ -271,11 +271,13 @@
   if (window === window.top && location.hostname === '10.154.0.145') {
     const qcAccount = () => {
       const header = accountHeader() || document.body?.innerText?.slice(0,1500) || '';
-      return header.split('\n').map(s=>s.trim()).find(s=>/[-–]\s*(?:质检员|QC\s*1)$/i.test(s));
+      return header.split('\n').map(s=>s.trim()).find(s=>/[-–]\s*(?:审核员|质检员|QC\s*1)$/i.test(s));
     };
-    // BatchListContainer uses TO_CHECK (-3) for QC1. A pending subtask
-    // requires a separate picker and must not be claimed as a whole batch.
-    async function qcCandidates(task,limit,session,active,heartbeat) {
+    // Keep the waiting stage and its assignee field paired for both reads.
+    const stageFor = account => /审核员$/.test(account)
+      ? {waiting:-2, owner:'auditUserId'}
+      : {waiting:-3, owner:'checkUserId'};
+    async function qcCandidates(task,limit,session,stage,active,heartbeat) {
       const ids = new Set();
       const size = 200;
       let pages = 1, special = false;
@@ -284,19 +286,21 @@
         heartbeat(page);
         const response = await origFetch.call(window,'/api/task/batchList?page='+page+'&size='+size,{
           method:'POST',credentials:'include',headers:session.headers,signal:AbortSignal.timeout(10000),
-          body:JSON.stringify({key:'task_name',taskId:task,userId:session.userId,status:[-3]})
+          body:JSON.stringify({key:'task_name',taskId:task,userId:session.userId,status:[stage.waiting]})
         });
         const json = safeParse(await response.text());
         const data = json?.data;
         if (!response.ok || json?.code!==1 || !Array.isArray(data?.list) ||
             !Number.isSafeInteger(data.total) || data.total<0)
-          throw Error(json?.message || 'Không đọc được danh sách lô QC1.');
+          throw Error(json?.message || 'Không đọc được danh sách lô QC.');
         if (page===1) pages = Math.ceil(data.total/size);
         if (!data.list.length) break;
         for (const row of data.list) {
           if (String(row?.taskId)!==task || !Number.isSafeInteger(row.id) || row.id<=0 ||
-              row.status!==-3 || row.supplierPlatformId!==0 || row.claimLock!==0 ||
-              row.filterStatus===-1 || row.checkUserId!=null) continue;
+              row.status!==stage.waiting || row.supplierPlatformId!==0 || row.claimLock!==0 ||
+              row.filterStatus===-1 || row[stage.owner]!=null) continue;
+          if (stage.waiting===-2 && row.statusDesc &&
+              !/^(?:待审核|等待审核|待一审|Chờ xem xét|Chờ nhận QC1)$/i.test(row.statusDesc.trim())) continue;
           const subs = row.subTaskInfo ?? (typeof row.subtask==='string' && row.subtask
             ? safeParse(row.subtask) : row.subtask);
           if ((row.subtask && !subs) || (subs && (!Array.isArray(subs) || subs.length))) {
@@ -342,7 +346,7 @@
       if (location.pathname==='/anno-main/task/myBatch' && qcAccount()) {
         const status = document.getElementById('da-claim-status');
         if (status && !status.textContent) {
-          status.textContent=myBatchSession ? 'API QC1 sẵn sàng' : sessionIssue;
+          status.textContent=myBatchSession ? 'API QC sẵn sàng' : sessionIssue;
         }
         return;
       }
@@ -356,7 +360,7 @@
       source.ready.then(value=>{
         if (prepared!==source) return;
         if (!value) discardPrepared();
-        else if (status && !status.textContent && qcAccount()===account) status.textContent='API QC1 sẵn sàng';
+        else if (status && !status.textContent && qcAccount()===account) status.textContent='API QC sẵn sàng';
       });
     });
     window.addEventListener('pagehide',discardPrepared);
@@ -447,9 +451,10 @@
           }
           if (qc) {
             const batches = [];
+            const stage = stageFor(qc);
             let candidates;
             try {
-              candidates = await qcCandidates(task,count,session,active,page=>notify({page}));
+              candidates = await qcCandidates(task,count,session,stage,active,page=>notify({page}));
             } catch (err) {
               return reply({batches,message:'Chưa gửi yêu cầu nhận. '+err.message});
             }
@@ -472,7 +477,7 @@
                   if (response.ok && json?.code===1 && Array.isArray(json.data?.list)) {
                     for (const row of json.data.list) {
                       if (String(row.taskId)===task && part.includes(row.id) &&
-                          (row.checkUserId==null || Number(row.checkUserId)===userId))
+                          (row[stage.owner]==null || Number(row[stage.owner])===userId))
                         verified.add(row.id);
                     }
                   }
@@ -491,7 +496,7 @@
               if (errors.length) return reply({batches,message:[...new Set(errors)].join(' · ')});
             }
             const message = batches.length===count ? 'Đã nhận đủ số lượng' :
-              special ? 'Lô có nhiệm vụ con cần chọn trên trang.' : 'Không còn lô QC1 đủ điều kiện.';
+              special ? 'Lô có nhiệm vụ con cần chọn trên trang.' : 'Không còn lô QC đủ điều kiện.';
             return reply({batches,message});
           }
           if (!await authorize({})) return reply({ok:false,message:'Đã dừng trước khi nhận.'});
