@@ -8,8 +8,7 @@
     if (metrics.autoDrive) return reasons.auto;
     if (driftPending) return null;
     if (road === 'highway' && metrics.map === 0) return reasons.map;
-    const hasData = [metrics.speed, metrics.map, metrics.accel].some(v => v != null);
-    if (road === 'urban' && (metrics.navigationKnown ? metrics.navigationLost : hasData)) return reasons.nav;
+    if (road === 'urban' && metrics.navigationKnown && metrics.navigationLost) return reasons.nav;
     return null;
   }
 

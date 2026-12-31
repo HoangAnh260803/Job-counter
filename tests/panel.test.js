@@ -1,17 +1,62 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {updateDrift, updateAccel, meaningfulNav, parseJobIds} = require('../core/panel');
+const {updateDrift, updateAccel, vehicleDisplay, parseJobIds} = require('../core/panel');
+test('Speed badge and applied range agree at both boundaries',()=>{
+  const {computeSpeedRule,bandLabel,classifySpeed} = require('../core/panel');
+  const urban = computeSpeedRule({road:'urban',lanes:1,cond:'normal'},70);
+  assert.equal(bandLabel(urban),'36–44 km/h');
+  assert.deepEqual([35,36,40,44,45,null].map(n=>classifySpeed(n,urban)),
+    ['slow','normal','normal','normal','fast',null]);
+  const wet = computeSpeedRule({road:'highway',cond:'wet'},70);
+  assert.equal(bandLabel(wet),'49–77 km/h');
+  assert.equal(classifySpeed(49,wet),'normal');
+  assert.equal(classifySpeed(0,null),null);
+});
+test('Speed number and badge use the same state including neutral when missing',()=>{
+  const {computeSpeedRule,speedStyle} = require('../core/panel');
+  const rule = computeSpeedRule({road:'urban',lanes:1,cond:'normal'},70);
+  assert.deepEqual([35,36,44,45].map(speed=>speedStyle(speed,rule).color),
+    ['#ffda44','#4ade80','#4ade80','#ff7070']);
+  assert.equal(speedStyle(null,rule).color,'#e2e8f0');
+  assert.equal(speedStyle(45,null).color,'#e2e8f0');
+});
+test('Both bottom corners resize proportionally and preserve the opposite edge',()=>{
+  const {resizePanel,clampPosition} = require('../core/panel');
+  const start = {left:300,width:340,height:400,scale:1};
+  assert.deepEqual(resizePanel(start,85,100,'right'),{scale:1.25,left:300});
+  assert.deepEqual(resizePanel(start,-85,100,'left'),{scale:1.25,left:215});
+  assert.deepEqual(resizePanel(start,85,-100,'left'),{scale:0.75,left:385});
+  assert.equal(resizePanel(start,0,2000,'right').scale,1.8);
+  assert.equal(resizePanel(start,0,-2000,'left').scale,0.7);
+  assert.deepEqual(clampPosition(850,500,425,500,1000,800),{left:571,top:296});
+});
 test('Job lookup accepts spaces and existing separators without empty IDs', () => {
   assert.deepEqual(parseJobIds('17915 17916  17917'), ['17915','17916','17917']);
   assert.deepEqual(parseJobIds(' 17915,\t17916; 17917\n17918 '), ['17915','17916','17917','17918']);
   assert.deepEqual(parseJobIds(' , ; '), []);
 });
-test('Acceleration keeps a negative sign and reads the viewer playback input',()=>{
-  const {extractMetricTextFallback,extractValueFromText,readVideoTimestamp} = require('../video/video-check');
-  assert.equal(extractMetricTextFallback('Accel: -4.25 m/s²','Accel','m/s²'),-4.25);
-  assert.equal(extractValueFromText('−4.25 m/s²','m/s²'),-4.25);
-  const input={nodeType:1,tagName:'INPUT',children:[],value:'2026-12-04 16:19:20.244'};
-  assert.equal(readVideoTimestamp(input).ms,Date.UTC(2026,11,4,16,19,20,244));
+test('The DOM supplies only the player clock even with conflicting dashboard text',()=>{
+  const {sampleVehicle} = require('../video/video-check');
+  const doc = {
+    body:{textContent:'Speed 90 km/h Map Limit 120 km/h Accel -5 m/s² Auto Drive Navigation: lost'},
+    querySelectorAll(selector) {
+      assert.equal(selector,'input');
+      return [{value:'2026-12-04 16:19:20.244',getClientRects:()=>[{}]}];
+    }
+  };
+  const empty = sampleVehicle(doc,()=>({}));
+  assert.equal(empty.speed,null);
+  assert.equal(empty.map,null);
+  assert.equal(empty.rawAccel,null);
+  assert.equal(empty.navigationKnown,false);
+  assert.equal(empty.autoDrive,false);
+  const live = sampleVehicle(doc,time=>{
+    assert.equal(time,new Date(2026,11,4,16,19,20,244).getTime());
+    return {speed:0,map:70,accel:-4.25};
+  });
+  assert.equal(live.speed,0);
+  assert.equal(live.map,70);
+  assert.equal(live.rawAccel,-4.25);
 });
 test('Acceleration needs more than two seconds at the inclusive threshold',()=>{
   for (const value of [4,4.2,-4,-5]) {
@@ -69,7 +114,29 @@ test('Seek, pause, repeated timestamp, missing time, replay and source changes',
   assert.ok(!run([[0],[2],[0],[0,0]]));
   assert.ok(run([[0],[2],[0,0],[2,200],[0,400]]));
 });
-test('Show only navigation instructions', () => {
-  for (const text of ['Nav','Navigation: undefined','Nav LA_NONE','Nav: 25m ahead','Nav: String']) assert.equal(meaningfulNav(text),'');
-  assert.equal(meaningfulNav('Navigation: 25m aheadContinue straight LA_NONE'),'25m ahead Continue straight');
+test('The card displays only Speed, Map Limit and Navigation',()=>{
+  const m={speed:0,map:120,navigationKnown:true,navSample:'Đi thẳng sau 544 m',accel:4,autoDrive:true};
+  assert.deepEqual(vehicleDisplay(m),{speed:'0',map:'120',navigation:m.navSample});
+  assert.deepEqual(vehicleDisplay({}),{speed:'—',map:'—',navigation:'—'});
+  assert.equal(vehicleDisplay({...m,navigationLost:true}).navigation,'Mất điều hướng');
+});
+test('Submitted jobs keep viewer tools independently of Save availability', () => {
+  const {isJobViewer, hasJobSave} = require('../core/panel');
+  const viewer = path => isJobViewer(new URL(path, 'https://10.154.0.145'));
+  assert.ok(viewer('/anno-main/ModelViewer?batchId=123'));
+  assert.ok(viewer('/#/ModelViewer/123'));
+  assert.equal(viewer('/anno-main/task/myBatch?next=/ModelViewer'), false);
+  assert.equal(viewer('/ModelViewerList'), false);
+  const buttons = [];
+  const doc = {querySelectorAll: () => buttons};
+  assert.equal(hasJobSave(doc), false);
+  buttons.push({textContent:'Lưu [Ctrl+D]', getClientRects:()=>[{}], matches:()=>false});
+  assert.ok(hasJobSave(doc));
+  buttons[0].disabled = true;
+  buttons[0].matches = () => true;
+  assert.ok(hasJobSave(doc), 'A disabled main Save must not block the separate invalid-reason dialog');
+  buttons[0].getClientRects = () => [];
+  assert.equal(hasJobSave(doc), false);
+  buttons.length = 0;
+  assert.equal(hasJobSave(doc), false);
 });

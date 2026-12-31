@@ -43,10 +43,33 @@
   }
 
   function classifySpeed(speed, rule) {
-    if (speed === null || speed === undefined || !rule) return null;
-    if (speed < rule.low) return 'slow';
-    if (speed > rule.high) return 'fast';
+    if (!Number.isFinite(speed) || !rule) return null;
+    if (speed < Math.round(rule.low * 10) / 10) return 'slow';
+    if (speed > Math.round(rule.high * 10) / 10) return 'fast';
     return 'normal';
+  }
+
+  const speedStyles = {
+    fast: {label:'↑ Nhanh', color:'#ff7070', background:'#502232'},
+    slow: {label:'↓ Chậm', color:'#ffda44', background:'#493619'},
+    normal: {label:'✓ Bình thường', color:'#4ade80', background:'#103c30'},
+    waiting: {label:'Chờ tốc độ', color:'#e2e8f0', background:'#334155'}
+  };
+
+  function speedStyle(speed, rule) {
+    return speedStyles[classifySpeed(speed,rule) || 'waiting'];
+  }
+
+  function panelScale(value) {
+    return Math.max(0.7, Math.min(1.8, value));
+  }
+
+  function resizePanel(start, dx, dy, side) {
+    const {width, height, left, scale} = start;
+    const horizontal = side === 'left' ? -dx : dx;
+    const ratio = (horizontal * width + dy * height) / (width * width + height * height);
+    const next = panelScale(scale * (1 + ratio));
+    return {scale:next, left:side === 'left' ? left + width * (1 - next / scale) : left};
   }
 
   function formatShortcutFromEvent(e) {
@@ -133,24 +156,41 @@
     } else if (state.armed) state.moved = true;
   }
 
-  function meaningfulNav(value) {
-    const text = String(value || '').replace(/([a-z])([A-Z])/g, '$1 $2')
-      .replace(/^(?:Navigation|Nav)\s*[:：]?\s*/i, '').split(/LA_|\b(?:undefined|null|NaN|NONE|Map Limit|Manual Drive|Fusion Limit)\b/i)[0].trim();
-    return /\b(?:straight|left|right|turn|merge|exit|ramp|roundabout|ring)\b|đi thẳng|rẽ|trái|phải|quay đầu|vòng xuyến|nhập làn/i.test(text) ? text : '';
+  function vehicleDisplay({speed,map,navigationKnown,navigationLost,navSample}) {
+    const number = value => Number.isFinite(value) ? fmtNum(value) : '—';
+    return {
+      speed:number(speed),
+      map:number(map),
+      navigation:!navigationKnown ? '—' : navigationLost ? 'Mất điều hướng' : navSample || '—'
+    };
   }
 
   function parseJobIds(raw) {
     return raw.split(/[\s,;]+/).filter(Boolean);
   }
 
+  function isJobViewer({pathname, hash}) {
+    return [pathname, hash].some(route => /\/ModelViewer(?:\/|$)/i.test(route.split('?')[0]));
+  }
+
+  function hasJobSave(doc) {
+    // The main Save button can be disabled until the first edit. The
+    // invalid-reason dialog has its own switch and Save availability checks.
+    return Array.from(doc.querySelectorAll('button')).some(button =>
+      /^(?:Lưu|保存|Save)\s*\[?\s*Ctrl\s*\+\s*D/i.test(button.textContent.trim()) &&
+      button.getClientRects().length);
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       parseJobIds,
+      isJobViewer, hasJobSave,
       computeSpeedRule,
+      classifySpeed, speedStyle, resizePanel,
       bandLabel,
       formatShortcutFromEvent,
       matchesShortcut,
-      clampPosition, updateDrift, updateAccel, meaningfulNav
+      clampPosition, updateDrift, updateAccel, vehicleDisplay
     };
   }
 
@@ -162,22 +202,19 @@
   function signedIn() {
     if (/\/(login|sign-in|signin|logout)(?:[/?#]|$)/i.test(location.href) ||
         Array.from(document.querySelectorAll('input[type=password]')).some(el => el.getClientRects().length)) return false;
-    return Boolean(window.__daAccount?.() || workingOnJob() ||
+    return Boolean(window.__daAccount?.() || isJobViewer(location) ||
       document.querySelector('a[href*="/task/myBatch"],a[href*="/task/index"]')?.getClientRects().length);
   }
   let authenticated = false;
 
-  function workingOnJob() {
-    if (!/\/ModelViewer(?:[/?#]|$)/i.test(location.href)) return false;
-    return Array.from(document.querySelectorAll('button')).some(button =>
-      button.getClientRects().length && /^(?:Lưu|保存|Save)\s*\[?\s*Ctrl\s*\+\s*D/i.test(button.textContent.trim()));
-  }
-  let isViewerPage = workingOnJob();
+  let isViewerPage = isJobViewer(location);
+  let canSave = isViewerPage && hasJobSave(document);
   const isJobHost = location.hostname === '10.154.0.145';
 
   const uiState = {
     visible: true,
     collapsed: false,
+    scale: 1,
     activeTab: isViewerPage ? 'checker' : 'jobs',
     left: null,
     top: null,
@@ -193,14 +230,10 @@
   const metrics = {
     speed: null,
     map: null,
-    accel: null,
     navigationLost: false,
     navigationKnown: false,
     autoDrive: false,
-    videoTimeMs: null,
-    videoTimeText: '',
-    playing: null,
-    lastValidAt: 0
+    navSample: ''
   };
 
   const jobState = {
@@ -220,6 +253,7 @@
         [UI_STORAGE_KEY]: {
           visible: uiState.visible,
           collapsed: uiState.collapsed,
+          scale: uiState.scale,
           activeTab: uiState.activeTab,
           left: uiState.left,
           top: uiState.top,
@@ -243,6 +277,7 @@
         if (savedUi && typeof savedUi === 'object') {
           if (typeof savedUi.visible === 'boolean') uiState.visible = savedUi.visible;
           if (typeof savedUi.collapsed === 'boolean') uiState.collapsed = savedUi.collapsed;
+          if (Number.isFinite(savedUi.scale)) uiState.scale = panelScale(savedUi.scale);
           if (typeof savedUi.left === 'number' && typeof savedUi.top === 'number') {
             uiState.left = savedUi.left;
             uiState.top = savedUi.top;
@@ -267,17 +302,19 @@
   }
 
   function applyPanelPosition() {
-    if (!panelEl) return;
+    if (!panelEl || !panelEl.offsetWidth) return;
+    const scale = Math.min(uiState.scale, (window.innerWidth - 8) / panelEl.offsetWidth);
+    panelEl.style.transform = 'scale(' + scale + ')';
+    $('da-panel-content').style.maxHeight = Math.max(60, (window.innerHeight - 8) / scale - $('da-drag-handle').offsetHeight - 12) + 'px';
+    const {width, height} = panelEl.getBoundingClientRect();
     if (uiState.left === null || uiState.top === null) {
-      const w = panelEl.offsetWidth || 340;
-      uiState.left = Math.max(12, window.innerWidth - w - 16);
-      uiState.top = isViewerPage ? 120 : Math.max(12, window.innerHeight - (panelEl.offsetHeight || 360) - 16);
+      uiState.left = Math.max(12, window.innerWidth - width - 16);
+      uiState.top = isViewerPage ? 120 : Math.max(12, window.innerHeight - height - 16);
     }
     const clamped = clampPosition(
       uiState.left,
       uiState.top,
-      panelEl.offsetWidth || 340,
-      panelEl.offsetHeight || 48,
+      width, height,
       window.innerWidth,
       window.innerHeight
     );
@@ -307,6 +344,7 @@
     panelEl.id = 'da-unified-panel';
     Object.assign(panelEl.style, {
       position: 'fixed',
+      transformOrigin: 'top left',
       left: 'auto',
       top: 'auto',
       width: '340px',
@@ -333,7 +371,7 @@
           <button id="da-hide-btn" title="Ẩn bảng (bấm phím tắt để hiện lại)" style="background:#0f172a;color:#fca5a5;border:1px solid #334155;border-radius:4px;padding:1px 7px;font-size:12px;cursor:pointer;">×</button>
         </div>
       </div>
-      <div id="da-panel-content">
+      <div id="da-panel-content" style="overflow-y:auto;overscroll-behavior:contain;">
         <div style="display:flex;background:#0b1220;border-bottom:1px solid #334155;">
           <button id="da-tab-checker" style="flex:1;padding:7px 8px;border:none;background:transparent;color:#94a3b8;font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;border-bottom:2px solid transparent;">
             <span id="da-checker-dot" style="width:7px;height:7px;border-radius:50%;background:#64748b;display:inline-block;"></span>
@@ -360,17 +398,44 @@
             </select>
           </div>
           <div id="dvc-extra"></div>
+          <div id="da-vehicle-status" style="margin-top:10px;border:1px solid #344861;border-radius:10px;overflow:hidden;background:linear-gradient(110deg,#172c46,#172237);font-variant-numeric:tabular-nums;">
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) 96px;align-items:center;padding:10px 0;">
+              <div style="padding:0 12px;">
+                <div style="display:flex;align-items:center;gap:6px;color:#a5cfff;font-weight:600;">
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-6M6 12h1M12 5v1"/><circle cx="12" cy="14" r="1.5"/></svg>
+                  Speed
+                  <strong id="da-speed-band" title="Giới hạn áp dụng" style="margin-left:auto;padding:3px 7px;border:1px solid #395579;border-radius:6px;background:#203b5b;color:#e0efff;line-height:1.3;text-align:center;">—</strong>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-top:5px;">
+                  <div style="display:flex;align-items:baseline;gap:4px;">
+                    <strong id="da-speed" style="font-size:34px;line-height:1.15;letter-spacing:-1px;">—</strong>
+                    <span style="font-size:12px;color:#b3c8df;">km/h</span>
+                  </div>
+                  <span id="da-speed-grade" role="status" style="padding:4px 7px;border-radius:20px;font-size:11px;font-weight:700;white-space:nowrap;"></span>
+                </div>
+              </div>
+              <div style="border-left:1px solid #3b4c62;display:flex;flex-direction:column;align-items:center;gap:6px;">
+                <b style="color:#edf4ff;line-height:1.3;">Map Limit</b>
+                <strong id="da-map" style="display:grid;place-items:center;box-sizing:border-box;width:46px;height:46px;border:4px solid #f05258;box-shadow:0 0 0 1px #f8fafc;border-radius:50%;background:#fff;color:#111827;font-size:19px;line-height:1;">—</strong>
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;border-top:1px solid #2c4757;background:#112e39;padding:9px 13px;">
+              <svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="flex:none;"><path d="M12 2 21 21 12 17 3 21Z" fill="#134e4a"/></svg>
+              <div style="min-width:0;line-height:1.35;">
+                <div style="color:#82ded3;font-weight:600;font-size:11px;letter-spacing:.3px;">Navigation</div>
+                <strong id="da-navigation" style="font-size:14px;color:#f0fdfa;overflow-wrap:anywhere;">—</strong>
+              </div>
+            </div>
+          </div>
           <div style="display:flex;gap:8px;margin-top:8px;">
             <button id="da-front" type="button" aria-pressed="false" style="flex:1;background:#2563eb;color:white;border:0;border-radius:6px;padding:6px;cursor:pointer;">Đầu xe</button>
             <button id="da-side" type="button" aria-pressed="false" style="flex:1;background:#2563eb;color:white;border:0;border-radius:6px;padding:6px;cursor:pointer;">Bên hông</button>
           </div>
           <div id="dvc-accel-note" role="status" style="margin-top:6px;font-weight:600"></div>
-          <div id="dvc-result" style="margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #334155;font-weight:600;line-height:1.4;">
-            Đang chờ dữ liệu video…
-          </div>
+          <div id="dvc-result" style="display:none;margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #f59e0b;font-weight:600;line-height:1.4;"></div>
+          <div id="da-distance" role="status" style="color:#93c5fd;font-size:12px;line-height:1.45;"></div>
           <button id="da-invalid" type="button" style="display:none;width:100%;box-sizing:border-box;margin-top:8px;padding:7px 8px;border-radius:6px;background:#111c33;border:1px solid #ef4444;color:#fca5a5;font:inherit;font-weight:600;line-height:1.4;text-align:left;cursor:pointer;user-select:text;"></button>
           <div id="da-invalid-status" role="status" style="color:#cbd5e1;line-height:1.5"></div>
-          <div id="da-distance" role="status" style="color:#93c5fd;font-size:12px;line-height:1.45;"></div>
         </div>
 
         <div id="da-view-claim" style="padding:10px 12px;display:none;">
@@ -398,7 +463,21 @@
       </div>
     `;
 
+    for (const side of ['left','right']) {
+      const grip = document.createElement('button');
+      grip.id = 'da-resize-' + side;
+      grip.type = 'button';
+      grip.title = 'Kéo để đổi kích thước · Nhấp đúp để về 100%';
+      grip.setAttribute('aria-label', 'Đổi kích thước bảng ở góc dưới ' + (side === 'left' ? 'trái' : 'phải'));
+      grip.style.cssText = 'position:absolute;bottom:0;width:20px;height:20px;padding:0;border:0;background:transparent;color:#94a3b8;touch-action:none;user-select:none;';
+      grip.style[side] = '0';
+      grip.style.cursor = side === 'left' ? 'nesw-resize' : 'nwse-resize';
+      grip.innerHTML = '<svg width="20" height="20" viewBox="0 0 20 20" style="display:block" aria-hidden="true"><path d="M5 16L16 5M11 16L16 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+      if (side === 'left') grip.firstElementChild.style.transform = 'scaleX(-1)';
+      panelEl.appendChild(grip);
+    }
     document.body.appendChild(panelEl);
+    new ResizeObserver(applyPanelPosition).observe(panelEl);
     wireEvents();
     syncUiFromState();
     applyPanelPosition();
@@ -406,60 +485,47 @@
   }
 
   function wireEvents() {
-    // Dragging
-    const handle = $('da-drag-handle');
-    let dragInfo = null;
-
-    function setIframesPointerEvents(val) {
-      document.querySelectorAll('iframe').forEach((f) => {
-        f.style.pointerEvents = val;
+    function bindDrag(target, side) {
+      let start;
+      target.style.touchAction = 'none';
+      target.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || !e.isPrimary || (!side && e.target.closest('.da-no-drag,button,input,select'))) return;
+        e.preventDefault();
+        const rect = panelEl.getBoundingClientRect();
+        start = {x:e.clientX, y:e.clientY, left:rect.left, top:rect.top, width:rect.width,
+          height:rect.height, scale:rect.width / panelEl.offsetWidth, id:e.pointerId};
+        target.setPointerCapture(e.pointerId);
+      });
+      target.addEventListener('pointermove', e => {
+        if (!start || start.id !== e.pointerId) return;
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        if (side) Object.assign(uiState, resizePanel(start, dx, dy, side));
+        else uiState.left = start.left + dx;
+        uiState.top = start.top + (side ? 0 : dy);
+        applyPanelPosition();
+      });
+      target.addEventListener('lostpointercapture', e => {
+        if (!start || start.id !== e.pointerId) return;
+        start = null;
+        saveUiState();
+      });
+      if (!side) return;
+      function setSize(scale) {
+        uiState.scale = panelScale(scale);
+        applyPanelPosition();
+        saveUiState();
+      }
+      target.addEventListener('dblclick', () => setSize(1));
+      target.addEventListener('keydown', e => {
+        if (!['ArrowUp','ArrowDown','Home'].includes(e.key)) return;
+        e.preventDefault();
+        setSize(e.key === 'Home' ? 1 : uiState.scale + (e.key === 'ArrowUp' ? 0.1 : -0.1));
       });
     }
-
-    handle.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      if (e.target.closest('.da-no-drag, button, input, select')) return;
-      e.preventDefault();
-      const rect = panelEl.getBoundingClientRect();
-      dragInfo = {
-        startX: e.clientX,
-        startY: e.clientY,
-        origLeft: rect.left,
-        origTop: rect.top
-      };
-      setIframesPointerEvents('none');
-    });
-
-    window.addEventListener('mousemove', (e) => {
-      if (!dragInfo || !panelEl) return;
-      const dx = e.clientX - dragInfo.startX;
-      const dy = e.clientY - dragInfo.startY;
-      const clamped = clampPosition(
-        dragInfo.origLeft + dx,
-        dragInfo.origTop + dy,
-        panelEl.offsetWidth || 340,
-        panelEl.offsetHeight || 48,
-        window.innerWidth,
-        window.innerHeight
-      );
-      uiState.left = clamped.left;
-      uiState.top = clamped.top;
-      panelEl.style.left = `${clamped.left}px`;
-      panelEl.style.top = `${clamped.top}px`;
-    });
-
-    window.addEventListener('mouseup', () => {
-      if (!dragInfo) return;
-      dragInfo = null;
-      setIframesPointerEvents('');
-      saveUiState();
-    });
-
-    window.addEventListener('resize', () => {
-      if (panelEl && uiState.visible) {
-        applyPanelPosition();
-      }
-    });
+    bindDrag($('da-drag-handle'));
+    for (const side of ['left','right']) bindDrag($('da-resize-' + side),side);
+    window.addEventListener('resize', applyPanelPosition);
 
     // Header buttons
     $('da-shortcut-btn').addEventListener('click', () => {
@@ -489,6 +555,7 @@
       const button = event.currentTarget;
       const reason = invalidReason();
       if (!reason || button.disabled || button.dataset.reason !== reason.phrase || !event.isTrusted) return;
+      if (!isJobViewer(location) || !hasJobSave(document)) return;
       const selection = window.getSelection();
       if (selection && !selection.isCollapsed && button.contains(selection.anchorNode)) return;
       const url = location.href;
@@ -713,10 +780,11 @@
   }
 
   function limitHint(cfg) {
-    if (!cfg.road) return 'chọn Loại đường';
-    if (!cfg.cond) return 'chọn Điều kiện';
-    if (cfg.road === 'urban') return 'chọn Số làn';
-    if (metrics.map === null || metrics.map <= 0) return 'đang chờ Map Limit > 0';
+    if (!cfg.road) return 'Chọn loại đường';
+    if (!cfg.cond) return 'Chọn điều kiện';
+    if (cfg.road === 'urban') return 'Chọn số làn';
+    if (metrics.map === 0) return 'Map Limit = 0';
+    if (metrics.map == null) return 'Chờ Map Limit';
     return 'chưa đủ thông tin';
   }
 
@@ -729,58 +797,52 @@
     const note = $('dvc-accel-note');
     const resultEl = $('dvc-result');
     if (!note || !resultEl) return;
-    if (note.textContent !== (acceleration.note || '')) note.textContent = acceleration.note || '';
-    note.style.color = acceleration.warning ? '#fca5a5' : '#94a3b8';
+    const display = vehicleDisplay(metrics);
+    for (const [key,value] of Object.entries(display)) {
+      const field = $('da-' + key);
+      if (field.textContent !== value) field.textContent = value;
+    }
+    $('da-map').style.fontSize = display.map.length >= 3 ? '16px' : '19px';
+    $('da-navigation').style.color = metrics.navigationLost ? '#fda4af' : '#f0fdfa';
+    note.textContent = acceleration.warning ? acceleration.note : '';
+    note.style.color = '#fca5a5';
+    const rule = computeSpeedRule(uiState.cfg, metrics.map);
+    const band = $('da-speed-band');
+    const range = rule ? bandLabel(rule) : limitHint(uiState.cfg);
+    if (band.textContent !== range) band.textContent = range;
+    band.style.fontSize = rule ? '13px' : '11px';
+    const badge = $('da-speed-grade');
+    const {label, color, background} = speedStyle(metrics.speed,rule);
+    $('da-speed').style.color = color;
+    badge.style.display = rule ? 'inline-block' : 'none';
+    if (badge.textContent !== label) badge.textContent = label;
+    badge.style.color = color;
+    badge.style.background = background;
     const reason = invalidReason();
     const confirm = $('da-invalid');
     if (confirm.disabled) return;
-    if (confirm.dataset.reason !== (reason?.phrase || '')) {
+    if (confirm.dataset.reason !== (reason?.phrase || '') || confirm.dataset.canSave !== String(canSave)) {
+      confirm.dataset.canSave = String(canSave);
+      confirm.setAttribute('aria-disabled', String(!canSave));
+      confirm.style.cursor = canSave ? 'pointer' : 'text';
       confirm.dataset.reason = reason?.phrase || '';
       confirm.style.display = reason ? 'block' : 'none';
-      resultEl.style.display = reason ? 'none' : 'block';
       confirm.textContent = reason ? 'Không hợp lệ · ' + reason.label : '';
-      confirm.title = reason ? 'Nhấn để lưu lý do: ' + reason.phrase : '';
+      confirm.title = !canSave ? 'Chỉ xem cảnh báo' : reason ? 'Nhấn để lưu lý do: ' + reason.phrase : '';
       $('da-invalid-status').textContent = '';
     }
-    if (reason) return;
-    // Keep the selected result intact while the user copies it.
-    const selection = window.getSelection();
-    if (selection && !selection.isCollapsed && resultEl.contains(selection.anchorNode)) return;
-
-    const rule = computeSpeedRule(uiState.cfg, metrics.map);
-    const cls = classifySpeed(metrics.speed, rule);
-
-    if (drift.pending) {
+    resultEl.style.display = drift.pending && !reason ? 'block' : 'none';
+    if (drift.pending && !reason && !$('da-drift-ok')) {
       resultEl.innerHTML =
         `<span style="color:#fbbf24;">Cảnh báo · Nghi trôi xe</span>` +
         `<br><span style="font-size:11px;color:#cbd5e1;font-weight:400;">Tốc độ từ 0 lên dưới 10 km/h rồi về 0. Cần xác nhận.</span>` +
         `<br><button id="da-drift-ok" style="margin-top:6px;background:#334155;color:#e2e8f0;border:none;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;">Không phải trôi xe · bỏ cảnh báo</button>`;
-      resultEl.style.color = '#f8fafc';
-      resultEl.style.borderColor = '#f59e0b';
       const ok = $('da-drift-ok');
       if (ok) ok.addEventListener('click', () => {
         drift.pending = false;
         renderCheckerEvaluation();
       });
-      return;
     }
-
-    if (!uiState.cfg.road) {
-      resultEl.textContent = 'Chọn loại đường để xem giới hạn áp dụng.';
-      resultEl.style.color = '#e2e8f0';
-    } else if (!rule) {
-      resultEl.textContent = `Chưa xác định được giới hạn: ${limitHint(uiState.cfg)}.`;
-      resultEl.style.color = '#e2e8f0';
-    } else {
-      const clsText = cls === 'slow' ? 'CHẬM' : cls === 'fast' ? 'NHANH' : cls === 'normal' ? 'BÌNH THƯỜNG' : 'chưa có tốc độ';
-      const clsColor = cls === 'normal' ? '#86efac' : cls ? '#fca5a5' : '#e2e8f0';
-      resultEl.innerHTML =
-        `Giới hạn áp dụng: ${fmtNum(rule.ref)} km/h` +
-        `<br><span style="font-size:11px;color:#94a3b8;font-weight:400;">Bình thường: ${bandLabel(rule)} · chậm dưới ${fmtNum(rule.low)}, nhanh trên ${fmtNum(rule.high)}</span>` +
-        `<br>Tốc độ hiện tại: <b style="color:${clsColor};">${clsText}</b>`;
-      resultEl.style.color = '#f8fafc';
-    }
-    resultEl.style.borderColor = '#334155';
   }
 
   function renderAccountImage(rows) {
@@ -986,6 +1048,8 @@
     if (!panelEl) return;
     panelEl.style.display = authenticated && uiState.visible ? 'block' : 'none';
     const contentEl = $('da-panel-content');
+    panelEl.style.paddingBottom = uiState.collapsed ? '0' : '8px';
+    for (const side of ['left','right']) $('da-resize-' + side).style.display = uiState.collapsed ? 'none' : 'block';
     if (contentEl) contentEl.style.display = uiState.collapsed ? 'none' : 'block';
 
     const tabs = {
@@ -1044,32 +1108,15 @@
     }
 
     if (data.type === 'VIDEO_METRICS' && data.payload) {
-      // Mỗi frame (trang chính, iframe viewer) gửi dữ liệu riêng: lưu theo frame rồi gộp,
-      // để frame không có Navigation không ghi đè frame có Navigation
-      const store = window.__daFrameStore || (window.__daFrameStore = new Map());
+      if (!/^https?:\/\/10\.154\.0\.221(?::\d+)?$/.test(event.origin)) return;
       const now = Date.now();
       const p = data.payload;
-      store.set(p.frameHref || 'unknown', { p, at: now });
-      for (const [k, v] of store) if (now - v.at > 3000) store.delete(k);
-      const frames = [...store.values()].sort((a, b) => b.at - a.at).map((x) => x.p);
-      const pick = (key) => {
-        const f = frames.find((x) => x[key] !== null && x[key] !== undefined);
-        return f ? f[key] : null;
-      };
-      const navFrame = frames.find((x) => x.navigationKnown) || null;
-      metrics.speed = pick('speed');
-      metrics.map = pick('map');
-      metrics.accel = pick('accel');
-      metrics.navigationKnown = Boolean(navFrame);
-      metrics.navigationLost = navFrame ? Boolean(navFrame.navigationLost) : false;
-      metrics.autoDrive = frames.some((x) => x.autoDrive);
-      metrics.navSample = navFrame?.navSample || '';
-      metrics.videoTimeMs = pick('videoTimeMs');
-      metrics.videoTimeText = (frames.find((x) => x.videoTimeText) || {}).videoTimeText || '';
-      metrics.playing = frames.some((x) => x.playing === true) ? true : (frames[0] && typeof frames[0].playing === 'boolean' ? frames[0].playing : null);
-      if (metrics.speed !== null || metrics.map !== null || metrics.accel !== null || metrics.navigationKnown) {
-        metrics.lastValidAt = now;
-      }
+      metrics.speed = p.speed;
+      metrics.map = p.map;
+      metrics.navigationKnown = p.navigationKnown;
+      metrics.navigationLost = p.navigationLost;
+      metrics.navSample = p.navSample;
+      metrics.autoDrive = p.autoDrive;
       if (isViewerPage && !document.hidden && (p.rawSpeed != null || drift.source === event.source)) {
         updateDrift(drift, p, event.source, now);
       }
@@ -1153,8 +1200,13 @@
     ensurePanel();
     loadStoredState();
     setInterval(() => {
-      const next = workingOnJob();
+      const next = isJobViewer(location);
       const loggedIn = signedIn();
+      const saveAvailable = next && loggedIn && hasJobSave(document);
+      if (canSave !== saveAvailable) {
+        canSave = saveAvailable;
+        renderCheckerEvaluation();
+      }
       if (next === isViewerPage && authenticated === loggedIn) return;
       authenticated = loggedIn;
       if (!loggedIn) $('da-details-popup')?.remove();

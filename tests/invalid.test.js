@@ -45,9 +45,11 @@ function fixture() {
   return {doc, actions, input, select, other};
 }
 test('Only save the invalid reason in the dialog after selecting Other and filling the phrase', async () => {
-  const {doc, actions} = fixture();
-  await confirmInvalid(doc,map,() => true);
-  assert.deepEqual(actions,['toggle',['change','other'],['input',map.phrase],['change',map.phrase],'save']);
+  for (const reason of [map, detect('urban',{navigationKnown:true,navigationLost:true}), detect('urban',{autoDrive:true})]) {
+    const {doc, actions} = fixture();
+    await confirmInvalid(doc,reason,() => true);
+    assert.deepEqual(actions,['toggle',['change','other'],['input',reason.phrase],['change',reason.phrase],'save']);
+  }
 });
 test('Select Khác in a newly opened dropdown outside the modal', async t => {
   const {doc, actions, select, other} = fixture();

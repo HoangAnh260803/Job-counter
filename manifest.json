@@ -20,6 +20,12 @@
   },
   "content_scripts": [
     {
+      "matches": ["http://10.154.0.221/*", "https://10.154.0.221/*"],
+      "js": ["video/vehicle.js"],
+      "all_frames": true,
+      "run_at": "document_start"
+    },
+    {
       "matches": [
         "http://10.154.0.145/*",
         "https://10.154.0.145/*",

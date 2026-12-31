@@ -15,79 +15,187 @@
     } catch (e) {}
   }
 
-  // Viewer telemetry can arrive over WebSocket instead of DOM text. Inspect
-  // only navigation/drive-related fields and publish normalized signals.
-  let socketFrameCount = 0;
-  function inspectSocketFrame(data) {
-    const parseFrame = (text) => {
-      if (!text || text.length > MAX_PARSE_CHARS) return;
-      socketFrameCount++;
-      const json = safeParse(text);
-      const haystack = String(text);
-      let navigationKnown = false;
-      let navigationLost = false;
-      let autoDrive = /\bauto[ _-]?drive\b/i.test(haystack);
-      const lostText = /\b(?:lost|missing|unavailable|disabled|no[_ -]?route|not[_ -]?found)\b|导航丢失|无导航|未导航|mất điều hướng/i;
-      const navKey = /(?:navigat|nav(?:status|info|data|state|lost|available)?|route|guidance|next.?turn|maneuver|direction)/i;
-      const negativeNavKey = /(?:lost|missing|unavailable|disabled|no.?route|absent|error)/i;
-      const visit = (value, key, depth, inNavigation) => {
-        if (depth > 12 || value == null) return;
-        const navigationContext = inNavigation || navKey.test(key || '');
-        if (typeof value === 'string') {
-          if (/auto[ _-]?drive/i.test(value)) autoDrive = true;
-          if (navigationContext) {
-            navigationKnown = true;
-            if (lostText.test(value) || /^(?:false|off|none|null|0)$/i.test(value.trim()) || negativeNavKey.test(key || '')) navigationLost = true;
-            if (/\d+(?:\.\d+)?\s*(?:m|km)\s+ahead|\b(?:turn|roundabout|keep left|keep right|exit|straight)\b/i.test(value)) {
-              navigationLost = false;
-            }
+  function mapValue(value) {
+    if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) value = Number(value);
+    return Number.isFinite(value) && value >= 0 && value <= 500 ? value : undefined;
+  }
+
+  // Only accept timestamped ego telemetry with explicit units. A generic
+  // "speed" can belong to another car, simulation or playback controls.
+  function vehicleSample(packet) {
+    if (!packet || typeof packet !== 'object') return null;
+    const topic = String(packet.topic || packet.channel || packet.type || '');
+    if (/sim|predict|plan/i.test(topic) || packet.simulated || packet.simulation) return null;
+    const data = packet.data ?? packet.payload ?? packet;
+    const v = data.vehicleStatus ?? data.vehicle_status ?? data.egoVehicle ??
+      (/(?:^|\/)(?:vehicle_?status|ego_?vehicle)$/i.test(topic) ? data : null);
+    if (!v || v.simulated || v.simulation || /sim/i.test(String(v.source || packet.source || ''))) return null;
+    const t = v.timestampMs ?? v.timestamp_ms ?? data.timestampMs ?? data.timestamp_ms ??
+      packet.timestampMs ?? packet.timestamp_ms;
+    if (!Number.isSafeInteger(t) || t < 1e12 || t >= 1e13) return null;
+    const speedMps = v.speedMps ?? v.speed_mps;
+    const speed = v.speedKmh ?? v.speed_kmh ?? v.speedKph ?? v.speed_kph ??
+      (Number.isFinite(speedMps) ? speedMps * 3.6 : null);
+    const map = mapValue(v.mapLimitKmh ?? v.map_limit_kmh ?? v.mapLimitKph ?? v.map_limit_kph);
+    const accel = v.accelMps2 ?? v.accel_mps2 ?? v.accelerationMps2 ?? v.acceleration_mps2;
+    const valid = (n, min, max) => Number.isFinite(n) && n >= min && n <= max;
+    if (!valid(speed,0,500) && !valid(map,0,500) && !valid(accel,-100,100)) return null;
+    return { t, speed: valid(speed,0,500) ? speed : null,
+      map: valid(map,0,500) ? map : null, accel: valid(accel,-100,100) ? accel : null };
+  }
+
+  const viewerSocket = location.hostname === '10.154.0.221';
+  // Remote-cache opens its binary socket in a nested worker. The outer
+  // worker returns decoded, timestamped batches over Comlink cursor ports.
+  if (viewerSocket && window.Worker && new URL(location.href).searchParams.get('ds') === 'remote-cache') {
+    const vehicleTopic = '/drivers/canbus/vehicle_info';
+    const mapTopic = '/noa_map/e2e_map';
+    const controlTopic = '/vmc/ctrl_cmd';
+    const behaviorTopic = '/st/pnc/sm_behavior';
+    const channels = [vehicleTopic,controlTopic,behaviorTopic];
+    const directions = {
+      1:'Rẽ trái', 2:'Rẽ phải', 3:'Chếch trái', 4:'Chếch phải', 5:'Rẽ gấp trái',
+      6:'Rẽ gấp phải', 7:'Quay đầu trái', 8:'Đi thẳng', 9:'Nhập làn trái',
+      10:'Nhập làn phải', 11:'Vào vòng xuyến', 12:'Ra khỏi vòng xuyến',
+      64:'Quay đầu phải', 70:'Đi thẳng'
+    };
+    function routeLimit(message) {
+      // The viewer defaults an omitted protobuf limit to zero on a decoded route.
+      const route = message?.route_info;
+      // With no route the viewer can receive just navi_action (including []).
+      // Do not turn an absent or undecoded message into a highway warning.
+      if (route == null) return Array.isArray(message?.navi_action) ? 0 : undefined;
+      if (typeof route !== 'object' || Array.isArray(route)) return;
+      const limits = route.mpp_info?.speed_limit_info;
+      if (limits == null) return 0;
+      if (!Array.isArray(limits)) return;
+      if (!limits.length) return 0;
+      const first = limits[0];
+      if (first && typeof first === 'object' && !Array.isArray(first)) return mapValue(first.speed_limit ?? 0);
+    }
+    function navigation(message) {
+      const actions = message?.navi_action;
+      const lanes = message?.route_info?.mpp_info?.fg_lane_action;
+      const lane = lanes?.[0];
+      const action = Array.isArray(actions) && actions.find(a => Number.isInteger(a?.main_action) && a.main_action > 0);
+      if (action) {
+        const label = directions[action.main_action] || 'Có chỉ dẫn';
+        return Number.isFinite(action.action_dis) && action.action_dis >= 0
+          ? label + ' sau ' + Math.round(action.action_dis) + ' m' : label;
+      }
+      if (Array.isArray(lane?.lane_action) && lane.lane_action.some(v => Number.isInteger(v) && v >= 0 && v < 255)) {
+        return Number.isFinite(lane.dis) ? 'Theo làn sau ' + Math.round(lane.dis) + ' m' : 'Có chỉ dẫn làn';
+      }
+      // Either guidance list may be omitted. A speed-only packet is inconclusive.
+      if (!Array.isArray(actions) && !Array.isArray(lanes)) return;
+      const noAction = actions == null || (Array.isArray(actions) && actions.every(a => a?.main_action === 0));
+      const noLane = lanes == null || (Array.isArray(lanes) && (!lanes.length ||
+        (Array.isArray(lane?.lane_action) && lane.lane_action.every(v => v === 255))));
+      if (noAction && noLane) return '';
+      return undefined;
+    }
+    // The viewer omits CAN from its live cursor if the dashboard starts
+    // collapsed. Extend only the viewer's existing read of the real map.
+    function withVehicleTopic(request) {
+      if (request?.type !== 'APPLY' || request.path?.length !== 1 ||
+          !['getMessageCursor','getBackfillMessages'].includes(request.path[0])) return request;
+      const args = request.argumentList;
+      const first = args?.[0];
+      const topics = first?.value?.topics;
+      if (!Array.isArray(args) || !(topics instanceof Map) || !topics.has(mapTopic) ||
+          channels.every(topic => topics.has(topic))) return request;
+      const selection = new Map(topics);
+      for (const topic of channels) if (!selection.has(topic)) selection.set(topic,{topic});
+      const updated = {...first, value:{...first.value, topics:selection}};
+      return {...request, argumentList:[updated,...args.slice(1)]};
+    }
+    const watched = new WeakSet();
+    function watch(target) {
+      if (watched.has(target)) return;
+      watched.add(target);
+      target.addEventListener('message', onBatch);
+      const send = target.postMessage;
+      target.postMessage = function(request,...rest) {
+        return Reflect.apply(send,this,[withVehicleTopic(request),...rest]);
+      };
+    }
+    function onBatch(event) {
+      for (const port of event.ports || []) watch(port);
+      const samples = [];
+      function visit(item, depth) {
+        if (!item || typeof item !== 'object' || depth > 7 || ArrayBuffer.isView(item)) return;
+        if (Array.isArray(item)) {
+          for (const entry of item) visit(entry, depth+1);
+          return;
+        }
+        if (item.topic && item.receiveTime) {
+          const {sec,nsec} = item.receiveTime;
+          if (!Number.isSafeInteger(sec) || !Number.isInteger(nsec) || nsec < 0 || nsec >= 1e9) return;
+          const t = sec*1000 + Math.floor(nsec/1e6);
+          if (item.topic === vehicleTopic) {
+            const motion = item.message?.ego_motion_status;
+            const speed = motion?.da_in_vehspd_sg;
+            const accel = motion?.da_in_lgtacc_sg;
+            const sample = {t};
+            if (Number.isFinite(speed)) sample.speed = Number((speed*3.6).toFixed(0));
+            if (Number.isFinite(accel)) sample.accel = Number(accel.toFixed(3));
+            if (sample.speed != null || sample.accel != null) samples.push(sample);
+          } else if (item.topic === mapTopic) {
+            const map = routeLimit(item.message);
+            const nav = navigation(item.message);
+            if (Number.isFinite(map) || nav !== undefined) samples.push({t,map,nav});
+          } else if (item.topic === controlTopic && item.message && typeof item.message === 'object') {
+            const control = item.message?.adc_0x29c;
+            const acc = control?.acc_mode_display1_29c_s;
+            const dnp = control?.dnp_stats_s;
+            samples.push({t,accActive:[3,4,6,7].includes(acc),dnp:dnp ?? 0});
+          } else if (item.topic === behaviorTopic && item.message && typeof item.message === 'object') {
+            samples.push({t,behavior:item.message.function_id ?? 0});
           }
           return;
         }
-        if (typeof value === 'boolean' && navigationContext) {
-          navigationKnown = true;
-          if ((!value && !negativeNavKey.test(key || '')) || (value && negativeNavKey.test(key || ''))) navigationLost = true;
-          else navigationLost = false;
-          return;
+        for (const key of ['value','msgEvent','messageEvent','messages','result','data']) {
+          if (item[key] != null) visit(item[key], depth+1);
         }
-        if (typeof value === 'number' && navigationContext) {
-          navigationKnown = true;
-          if (value > 0) navigationLost = false;
-          return;
-        }
-        if (Array.isArray(value)) { for (const item of value) visit(item, key, depth + 1, navigationContext); return; }
-        if (typeof value === 'object') {
-          for (const [k, v] of Object.entries(value)) visit(v, k, depth + 1, navigationContext);
-        }
-      };
-      if (json && typeof json === 'object') visit(json, '', 0, false);
-      if (/\bNavigation\s*:\s*\d+(?:\.\d+)?\s*(?:m|km)\s+ahead/i.test(haystack)) {
-        navigationKnown = true;
-        navigationLost = false;
       }
-      if (navigationKnown || autoDrive) {
-        emit('WS_DRIVING_SIGNALS', { navigationKnown, navigationLost, autoDrive, at: Date.now() });
+      visit(event.data,0);
+      if (samples.length) emit('WS_VEHICLE', {samples});
+    }
+    window.Worker = new Proxy(window.Worker, {
+      construct(target,args,newTarget) {
+        const worker = Reflect.construct(target,args,newTarget);
+        watch(worker);
+        return worker;
       }
-      emit('WS_STATUS', { frames: socketFrameCount, navigationFound: navigationKnown, autoDriveFound: autoDrive });
+    });
+  }
+  function inspectSocketFrame(data) {
+    const parseFrame = (text) => {
+      if (!text || text.length > MAX_PARSE_CHARS) return;
+      const json = safeParse(text);
+      if (viewerSocket && json) {
+        const samples = [];
+        for (const item of Array.isArray(json) ? json : [json]) {
+          const sample = vehicleSample(item);
+          if (sample) samples.push(sample);
+          if (samples.length >= 4096) break;
+        }
+        if (samples.length) emit('WS_VEHICLE', {samples});
+      }
     };
     if (typeof data === 'string') parseFrame(data);
     else if (data instanceof ArrayBuffer) parseFrame(new TextDecoder().decode(data));
     else if (ArrayBuffer.isView(data)) parseFrame(new TextDecoder().decode(data));
     else if (data instanceof Blob) data.text().then(parseFrame).catch(() => {});
-    else {
-      socketFrameCount++;
-      emit('WS_STATUS', { frames: socketFrameCount, navigationFound: false, autoDriveFound: false, kind: typeof data });
-    }
   }
 
   // Proxy tự chuyển tiếp prototype về WebSocket gốc; KHÔNG gán lại prototype (gây TypeError và dừng cả script)
   try {
     const NativeWebSocket = window.WebSocket;
-    if (NativeWebSocket) {
+    if (viewerSocket && NativeWebSocket) {
       window.WebSocket = new Proxy(NativeWebSocket, {
         construct(target, args) {
           const socket = Reflect.construct(target, args, target);
-          try { emit('WS_STATUS', { opened: true, endpoint: new URL(String(args[0]), location.href).host }); } catch (e) {}
           socket.addEventListener('message', (event) => {
             try { inspectSocketFrame(event.data); } catch (e) {}
           });
