@@ -27,42 +27,33 @@ test('Annotation limit and role recognition', () => {
   assert.equal(requestedCount('test-质检员', 8, false),8);
   assert.equal(requestedCount('test-审核员', 3, true),Infinity);
 });
-test('Sequential fixed quantity and early cancellation', async () => {
-  for (const stopAt of [2,10]) {
-    const counts = [];
-    const result = await runClaims({ limit:6, stopped:()=>counts.length>=stopAt,
-      account:'test-QC1', claim:async()=>({ok:true}), report:n=>counts.push(n) });
-    assert.equal(counts.length,Math.min(6,stopAt));
-    assert.equal(result,stopAt===2?'Đã dừng':'Đã nhận đủ số lượng');
+test('One group per click, with cancellation before dispatch', async () => {
+  for (const limit of [1,2,3]) {
+    let calls=0, count=0;
+    const options={account:'test-标注员',limit,stopped:()=>false,
+      claim:async()=>{ calls++; return {results:Array(limit).fill({ok:true})}; },
+      report:n=>{count=n;}};
+    assert.equal(await runClaims({...options,stopped:()=>true}),'Đã dừng');
+    assert.equal(calls,0);
+    assert.equal(await runClaims(options),limit===3?'Đã nhận đủ giới hạn':'Đã nhận đủ số lượng');
+    assert.equal(count,limit);
+    assert.equal(calls,1);
   }
 });
-test('Until limit stops immediately on refused or uncertain response', async () => {
-  for (const limit of [3,Infinity]) {
-    let calls=0, accepted=0;
-    await assert.rejects(runClaims({limit,stopped:()=>false,claim:async()=>{
-      calls++;
-      if(calls<3)return {ok:true};
-      if(limit===3)throw Error('timeout');
-      return {ok:false,message:'limit'};
-    },report:n=>{accepted=n;}}),/timeout|limit/);
-    assert.equal(accepted,2);
-    assert.equal(calls,3);
-  }
-});
-test('Next job follows acknowledgement with no timer or overlapping requests', async t => {
-  t.mock.timers.enable({apis:['setTimeout']});
-  for (const account of ['test-标注员','test-QC1']) {
-    let accepted=0, calls=0;
-    const outcome=await runClaims({account,limit:3,stopped:()=>false,
-      claim:async()=>{ assert.equal(calls++,accepted); return {ok:true}; },
-      report:n=>{accepted=n;}});
-    assert.equal(accepted,3);
-    assert.equal(outcome,account.endsWith('QC1')?'Đã nhận đủ số lượng':'Đã nhận đủ giới hạn');
-  }
+test('Count confirmed jobs even after a refusal or uncertain result, without retry', async () => {
+  let count=0, calls=0;
+  const results=[{ok:false,message:'Job limit reached'},{ok:true},{ok:false,message:'timeout'}];
+  const opts={limit:3,stopped:()=>false,claim:async()=>{calls++;return {results};},report:n=>{count=n;}};
+  await assert.rejects(runClaims(opts),/timeout/);
+  assert.equal(count,1);
+  assert.equal(calls,1);
+  results[2]={ok:true};
+  assert.equal(await runClaims(opts),'Đã chạm giới hạn nhận lô');
+  assert.equal(count,2);
 });
 test('Only quota responses indicate a full account', async () => {
   const run=message=>runClaims({account:'test-QC1',limit:Infinity,stopped:()=>false,
-    claim:async()=>({ok:false,message}),report:()=>assert.fail()});
+    claim:async()=>({ok:false,message}),report:n=>assert.equal(n,0)});
   for (const msg of ['标注员有未提交的批次达到3个不能再领取','已达到领取上限','Đã đạt hạn mức','Job limit reached'])
     assert.equal(await run(msg),'Đã nhận đủ giới hạn');
   for (const msg of ['Hết job','Rate limit exceeded','timeout']) await assert.rejects(run(msg));

@@ -3,6 +3,7 @@
 
   const accountPattern = /[^\s]+?\s*[-–]\s*(?:标注员|审核员|质检员|QC\s*1|Gán nhãn)$/i;
   const isQC = account => /[-–]\s*(?:审核员|质检员|QC\s*1)$/i.test(account);
+  const directQC = account => /[-–]\s*(?:质检员|QC\s*1)$/i.test(account);
   function requestedCount(account, value, all) {
     if (!accountPattern.test(account)) throw Error('Không xác định được tài khoản gán nhãn hoặc QC1.');
     if (all) return isQC(account) ? Infinity : 3;
@@ -31,16 +32,15 @@
   }
 
   async function runClaims({ limit, stopped, claim, report, account }) {
-    let count = 0;
-    while (count < limit && !stopped()) {
-      const result = await claim();
-      if (!result.ok) {
-        if (quotaReached(result.message)) return quotaLabel;
-        throw Error(result.message || 'Nền tảng không xác nhận nhận job.');
-      }
-      report(++count);
-    }
-    if (count < limit) return 'Đã dừng';
+    if (stopped()) return 'Đã dừng';
+    const response = await claim();
+    const results = response.results || [response];
+    const count = results.filter(r => r.ok).length;
+    report(count);
+    const errors = results.filter(r => !r.ok && !quotaReached(r.message));
+    if (errors.length) throw Error([...new Set(errors.map(r => r.message || 'Nền tảng không xác nhận nhận job.'))].join(' · '));
+    if (results.some(r => !r.ok)) return count ? 'Đã chạm giới hạn nhận lô' : quotaLabel;
+    if (count !== limit) throw Error('Kiểm tra Lô 2D của tôi trước khi thử lại.');
     return count === 3 && !isQC(account) ? quotaLabel : 'Đã nhận đủ số lượng';
   }
 
@@ -73,11 +73,28 @@
       window.addEventListener('message',receive);
     });
   }
-  function claimOne(port) {
+  function claimGroup(port, stopped, submitting, reading) {
     return new Promise((resolve,reject) => {
-      const timer = setTimeout(() => reject(Error('Kiểm tra Lô 2D của tôi trước khi thử lại.')),23000);
-      port.onmessage = e => { clearTimeout(timer); resolve(e.data); };
-      port.postMessage('next');
+      const timeout = () => reject(Error('Kiểm tra Lô 2D của tôi trước khi thử lại.'));
+      let timer = setTimeout(timeout,23000);
+      port.onmessage = e => {
+        clearTimeout(timer);
+        if (e.data.page || e.data.ready || e.data.verifying) timer=setTimeout(timeout,23000);
+        if (e.data.verifying) return;
+        if (e.data.page) return reading?.(e.data.page);
+        if (e.data.ready) {
+          if (stopped()) {
+            clearTimeout(timer);
+            return reject(Error('Đã dừng trước khi nhận.'));
+          }
+          submitting(e.data);
+          port.postMessage('submit');
+          return;
+        }
+        clearTimeout(timer);
+        resolve(e.data);
+      };
+      port.postMessage('claim');
     });
   }
 
@@ -119,7 +136,19 @@
         status.textContent = '';
       }
     }
-    input.addEventListener('focus', sync);
+    input.addEventListener('focus', event => {
+      sync();
+      if (event.isTrusted && !running && isQC(lastAccount) && !directQC(lastAccount)) window.__daPrepareQC();
+    });
+    let prepareTimer;
+    input.addEventListener('input', event => {
+      clearTimeout(prepareTimer);
+      if (!event.isTrusted || running || !isQC(lastAccount) || directQC(lastAccount)) return;
+      prepareTimer = setTimeout(() => {
+        if (!running && !document.hidden && input.getClientRects().length && /^\d{4,8}$/.test(input.value.trim()))
+          window.__daPrepareQC(input.value.trim());
+      },180);
+    });
     sync();
     setInterval(sync, 1200);
 
@@ -137,6 +166,8 @@
         return;
       }
       const account = currentAccount();
+      clearTimeout(prepareTimer);
+      const startedAt = performance.now();
       let count = 0, port;
       try {
         const limit = requestedCount(account, qty.value, mode.value === 'all');
@@ -148,6 +179,19 @@
         const stopped = () => cancel || account !== currentAccount() || document.hidden || input.value.trim() !== id || !section.getClientRects().length;
         const progress = () => 'ID ' + id + ' · Đã nhận ' + count + (limit === Infinity ? '' : '/' + limit) + ' job';
         status.textContent = progress() + '…';
+        if (directQC(account)) {
+          port = await claimPort(id);
+          const result = await claimGroup(port, stopped, ({accepted,size})=>{
+            count = accepted;
+            status.textContent = progress() + ' · Đang nhận ' + size + ' lô…';
+          },page=>{
+            status.textContent = 'ID ' + id + ' · Đang tìm lô QC1 qua API · Trang ' + page;
+          });
+          if (!result.batches) throw Error(result.message || 'Không xác nhận được kết quả QC1.');
+          count = result.batches.length;
+          status.textContent = progress() + (count && count<=10 ? ' · Lô '+result.batches.join(', ') : '') + ' · ' + result.message;
+          return;
+        }
         if (isQC(account)) {
           const {batches, outcome} = await window.__daClaimQC({
             id, limit, stopped, sameAccount: doc => currentAccount(doc) === account,
@@ -168,7 +212,11 @@
         }
         port = await claimPort(id);
         const outcome = await runClaims({
-          account, limit, stopped, claim: () => claimOne(port),
+          account, limit, stopped, claim: () => claimGroup(port, stopped, () => {
+            button.disabled = true;
+            button.textContent = 'Đang nhận';
+            status.textContent = 'ID ' + id + ' · Đang nhận ' + limit + ' lô…';
+          }),
           report: n => { count = n; status.textContent = progress() + '…'; }
         });
         showOutcome(status, id, account, outcome, count ? progress() : 'ID ' + id);
@@ -177,6 +225,7 @@
       } finally {
         port?.postMessage('stop');
         port?.close();
+        if (running) status.append(' · ' + ((performance.now()-startedAt)/1000).toFixed(2) + ' s');
         running = false;
         input.disabled = qty.disabled = mode.disabled = button.disabled = false;
         button.textContent = 'Nhận';

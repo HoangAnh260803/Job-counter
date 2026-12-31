@@ -465,7 +465,7 @@
   // Trang job chính (top frame, không phải viewer) không hiển thị video:
   // không quét DOM ở đó để tránh làm lag trang.
   const isViewerPage = /ModelViewer/i.test(location.href) || location.hostname === '10.154.0.221';
-  const shouldSample = window !== window.top || isViewerPage;
+  const shouldSample = isViewerPage || (window !== window.top && !/^\/anno-main\/task\//.test(location.pathname));
   if (!shouldSample) return;
 
   const lastGood = { speed: null, map: null, accel: null };

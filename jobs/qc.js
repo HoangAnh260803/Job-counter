@@ -60,20 +60,58 @@
     if (!ids.length || !ids.every(id=>expected.includes(id))) return null;
     return ids;
   }
-  async function runRows({id, limit, stopped, report, read, next, take}) {
+  // A helper may still be loading when the first list is already usable.
+  // Only the primary list and actual submissions may block the next group.
+  async function runPages(options, pages) {
+    const [primary,...helpers] = pages;
+    const peers = [];
+    let finished = false;
+    try {
+      for (const page of helpers) {
+        page.open().then(()=>{
+          if (!finished) peers.push(page);
+        },()=>{ /* The primary page can still claim these rows. */ });
+      }
+      await primary.open();
+      return await runRows({...options,...primary,peers});
+    } finally {
+      finished = true;
+    }
+  }
+  async function runRows({id, limit, stopped, report, read, next, take, peers=[]}) {
     if (!/^\d{4,8}$/.test(id) || (limit !== Infinity && (!Number.isSafeInteger(limit) || limit<1))) throw Error('ID hoặc số lượng không hợp lệ.');
     const done = new Set();
     while (!stopped()) {
       const rows = await read(done);
-      const item = rows.find(r=>r.task===id && /^\d+$/.test(r.key) && r.action && !done.has(r.key));
-      if (stopped()) break;
-      if (!item) {
-        if (await next()) continue;
-        return 'Không còn dòng có nút Nhận';
+      const candidates = new Map();
+      for (const row of rows) {
+        if (row.task === id && /^\d+$/.test(row.key) && row.action && !done.has(row.key))
+          candidates.set(row.key,row);
+        if (candidates.size >= Math.min(limit-done.size,1+peers.length)) break;
       }
-      await take(item);
-      done.add(item.key);
-      report(done.size);
+      if (stopped()) break;
+      if (!candidates.size) {
+        if (!await next()) return 'Không còn dòng có nút Nhận';
+        for (const page of peers) page.advance();
+        continue;
+      }
+      // A dialog and its success notice belong to one document only.
+      const [first,...rest] = candidates.values();
+      const group = [{item:first,take}];
+      const snapshots = await Promise.all(rest.map((_,i)=>peers[i].read(done)));
+      for (const [i, target] of rest.entries()) {
+        const item = snapshots[i].find(row => row.task===id && row.key===target.key && row.action);
+        if (!item) break;
+        group.push({item,take:peers[i].take});
+      }
+      if (stopped()) break;
+      const results = await Promise.allSettled(group.map(async job => {
+        await job.take(job.item);
+        done.add(job.item.key);
+        report(done.size);
+      }));
+      const failed = results.find(r=>r.status==='rejected');
+      if (failed) throw failed.reason;
       if (done.size===limit) return 'Đã nhận đủ số lượng';
     }
     return 'Đã dừng';
@@ -87,16 +125,42 @@
     return {outcome:await single(options)};
   }
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { selectBatches, collectedIds, runRows, claimQC, waitForUI };
+    module.exports = { selectBatches, collectedIds, runRows, runPages, claimQC, waitForUI };
     return;
   }
+  // Preload read-only views only. Search, selection and submission require Nhận.
+  let prepared = {};
+  function discard() {
+    clearTimeout(prepared.timer);
+    prepared.index?.remove();
+    prepared.batch?.remove();
+    prepared = {};
+  }
+  window.addEventListener('pagehide',discard);
+  const batchUrl = id => '/anno-main/task/batch?taskId='+encodeURIComponent(id);
+  window.__daPrepareQC = id => {
+    if (document.hidden) return;
+    if (!prepared.index && location.pathname !== '/anno-main/task/index') {
+      prepared.index = makeFrame('/anno-main/task/index');
+      document.body.appendChild(prepared.index);
+    }
+    if (id && prepared.id !== id && !onBatchPage(id)) {
+      prepared.batch?.remove();
+      prepared.id = id;
+      prepared.batch = makeFrame(batchUrl(id));
+      document.body.appendChild(prepared.batch);
+    }
+    clearTimeout(prepared.timer);
+    prepared.timer = setTimeout(discard,15000);
+  };
   window.__daClaimQC = async options => {
-    // Only load the read-only list in parallel. Submissions still use one route.
-    if (onBatchPage(options.id) || options.stopped()) return claimQC(options);
-    const frame = makeFrame('/anno-main/task/batch?taskId='+encodeURIComponent(options.id));
-    document.body.appendChild(frame);
-    try { return await claimQC({...options, batchFrame:frame}); }
-    finally { frame.remove(); }
+    if (options.stopped()) { discard(); return {outcome:'Đã dừng'}; }
+    window.__daPrepareQC(options.id);
+    const {index,batch,timer} = prepared;
+    clearTimeout(timer);
+    prepared = {};
+    try { return await claimQC({...options, batchFrame:batch, indexFrame:index}); }
+    finally { batch?.remove(); index?.remove(); }
   };
 
   function onBatchPage(id) {
@@ -129,14 +193,29 @@
   }
 
   async function claimRows(options) {
+    const frames = [];
+    const pages = Array.from({length:Math.min(3,options.limit)}, (_,i) => {
+      const direct = i===0 && onBatchPage(options.id);
+      const frame = direct ? null : (i===0 && options.batchFrame) ||
+        makeFrame(batchUrl(options.id));
+      if (frame && frame!==options.batchFrame) frames.push(frame);
+      return batchPage(options,frame,i>0);
+    });
+    try {
+      return await runPages(options,pages);
+    } finally {
+      frames.forEach(frame=>frame.remove());
+    }
+  }
+
+  function batchPage(options,frame,helper) {
     const {id, stopped, sameAccount} = options;
-    const frame = options.batchFrame || makeFrame('/anno-main/task/batch?taskId='+encodeURIComponent(id));
     let doc;
-    const direct = onBatchPage(id);
+    const direct = !frame;
     const pageDoc = () => direct ? document : frame.contentDocument;
     const active = () => !stopped() && pageDoc()===doc && sameAccount(doc);
     const until = (read,error,submitted=false) =>
-      waitForUI(pageDoc,read,()=>!submitted && stopped(),error,12000);
+      waitForUI(pageDoc,read,()=>!submitted && (stopped() || (frame && !frame.isConnected)),error,12000);
     function rows(done, target) {
       if (doc.querySelector('.n-spin--show,.el-loading-mask:not([style*="display: none"]),.ant-spin-spinning')) return;
       for (const table of all(doc,'.n-data-table,.el-table,.ant-table')) {
@@ -144,6 +223,7 @@
         const task = heads.indexOf('taskid'), key = heads.indexOf('id'), name = heads.indexOf('taskname');
         if (task<0 || key<0 || name<0) continue;
         let first;
+        const available = [];
         for (const row of all(table,'tbody tr')) {
           if (!row.cells[task] || !row.cells[key] || !row.cells[name]) continue;
           const batchId=text(row.cells[key]);
@@ -153,9 +233,10 @@
           if (done?.has(batchId) || (target && target!==batchId) || !/^\d+$/.test(batchId)) continue;
           const action = button(row,'Nhận');
           if (enabled(action)) {
-            return [{task:id,key:batchId,name:text(row.cells[name]),action}];
+            available.push({task:id,key:batchId,name:text(row.cells[name]),action});
           }
         }
+        if (available.length) return available;
         if (first) return [first];
         if (table.querySelector('.n-empty,.el-table__empty-text,.ant-empty')) return [];
       }
@@ -197,7 +278,7 @@
         }
       },'Chưa rõ kết quả lô '+item.key+'. Kiểm tra Lô 2D của tôi trước khi thử lại.',true);
     }
-    try {
+    async function open() {
       if (!direct && !frame.isConnected) document.body.appendChild(frame);
       doc = await until(()=>{
         const page=pageDoc();
@@ -211,22 +292,32 @@
       });
       if (!direct) {
         const firstPage = await read(new Set());
-        if (!firstPage.some(item=>item.action) || options.limit>1) {
+        if (firstPage.filter(item=>item.action).length < options.limit) {
           await expandList(doc,active);
         }
       }
-      return await runRows({...options,read,next,take});
-    } finally { if (!options.batchFrame) frame.remove(); }
+    }
+    if (!helper) return {open,read,next,take};
+    let advancing = false;
+    return {
+      open, take,
+      read: done => !advancing && active() ? rows(done) || [] : [],
+      advance() {
+        if (advancing || !active()) return;
+        advancing = true;
+        next().catch(()=>false).finally(()=>{ advancing=false; });
+      }
+    };
   }
 
-  async function collectQC({id, limit, stopped, sameAccount, submitting}) {
-    const frame = makeFrame('/anno-main/task/index');
+  async function collectQC({id, limit, stopped, sameAccount, submitting, indexFrame}) {
+    const frame = indexFrame || makeFrame('/anno-main/task/index');
     let sent = false;
     const direct = location.pathname === '/anno-main/task/index';
     const wait = (read,error,timeout=9000) =>
       waitForUI(()=>direct ? document : frame.contentDocument,read,()=>!sent && stopped(),error,timeout);
     try {
-      if (!direct) document.body.appendChild(frame);
+      if (!direct && !frame.isConnected) document.body.appendChild(frame);
       const input = await wait(() => {
         const page = direct ? document : frame.contentDocument;
         if (!page) return;
@@ -262,13 +353,9 @@
         (!doc.querySelector('.n-spin--show,.ant-spin-spinning') &&
           all(doc,'.n-data-table .n-empty,.ant-table .ant-empty,.el-table__empty-text').find(el=>el.getClientRects().length)),null);
       if (!result || !rowForId()) return null;
-      const collect = await wait(()=>{
-        const row = rowForId();
-        const action = row && button(row,'Thu thập lô');
-        return enabled(action) && action;
-      },null,250);
+      const collect = button(rowForId(),'Thu thập lô');
       if (!sameAccount(doc) || input.value!==id || stopped()) throw Error('Đã dừng trước khi nhận.');
-      if (!collect) return null;
+      if (!enabled(collect)) return null;
       collect.click();
       const dialog = await wait(() => all(doc,'[role=dialog],.n-modal,.el-dialog,.n-card,.ant-modal').find(d =>
         text(d).includes('Thu thập lấy mẫu lô') && button(d,'Xác nhận và thu thập')),
